@@ -1,51 +1,84 @@
 'use strict';
 
-// Datas das edições (último sábado do mês, horário de Brasília).
+// Edições da Hamburgada a partir das datas marcadas no painel.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const ev = require('../api/_eventos');
+const { montarEdicoes, resolverPeriodo, diaDeTexto } = require('../api/_eventos');
 
 function em(iso) { return new Date(iso); }
+const AGORA = em('2026-11-30T12:00:00-03:00');
 
-test('último sábado de cada mês', function () {
-    const casos = {
-        '2026-02': 28, '2026-05': 30, '2026-10': 31, '2026-11': 28, '2026-12': 26, '2027-01': 30
-    };
-    Object.keys(casos).forEach(function (chave) {
-        assert.equal(ev.janelaDaEdicao(chave).dia.getUTCDate(), casos[chave], chave);
-        assert.equal(ev.janelaDaEdicao(chave).dia.getUTCDay(), 6, chave + ' é sábado');
-    });
+test('sem nenhuma data marcada: tudo cai em "data a definir"', function () {
+    const r = montarEdicoes([], AGORA);
+    assert.equal(r.atual, 'proxima');
+    assert.equal(r.edicoes.length, 1);
+    assert.equal(r.edicoes[0].inicio, null);
+    assert.equal(r.edicoes[0].fim, null);
 });
 
-test('edição atual vira no dia seguinte ao evento, no horário de Brasília', function () {
-    assert.equal(ev.edicaoAtual(em('2026-11-28T23:59:00-03:00')), '2026-11', 'noite do evento');
-    // 02:30 UTC do dia 29 ainda é dia 28 em Brasília.
-    assert.equal(ev.edicaoAtual(em('2026-11-29T02:30:00Z')), '2026-11');
-    assert.equal(ev.edicaoAtual(em('2026-11-29T00:01:00-03:00')), '2026-12', 'madrugada seguinte');
-    assert.equal(ev.edicaoAtual(em('2026-12-27T10:00:00-03:00')), '2027-01', 'virada de ano');
+test('primeira data conta a partir do dia do cadastro até o fim do dia do evento', function () {
+    const r = montarEdicoes([{ id: 1, data: '2026-12-26', criado_em: '2026-11-30T15:00:00Z' }], AGORA);
+    assert.equal(r.atual, '1');
+    const ed = r.edicoes[0];
+    assert.equal(ed.inicio, '2026-11-30T03:00:00.000Z'); // 30/11 00:00 em Brasília
+    assert.equal(ed.fim, '2026-12-27T03:00:00.000Z');    // 26/12 23:59:59 em Brasília
+    assert.equal(ed.rotulo, 'Hamburgada de sáb 26/12/2026');
+    assert.equal(ed.dias_para, 26);
+    assert.equal(r.edicoes.length, 1, 'sem "data a definir" enquanto há data futura');
 });
 
-test('janela da edição vai do dia seguinte ao evento anterior até o fim do evento', function () {
-    const j = ev.janelaDaEdicao('2026-11');
-    assert.equal(j.inicio.toISOString(), '2026-11-01T03:00:00.000Z'); // 01/11 00:00 BRT (31/10 foi sábado)
-    assert.equal(j.fim.toISOString(), '2026-11-29T03:00:00.000Z');    // 29/11 00:00 BRT
-    const jan = ev.janelaDaEdicao('2027-01');
-    assert.equal(jan.inicio.toISOString(), '2026-12-27T03:00:00.000Z');
+test('adiar a data estende a janela; a próxima começa no dia seguinte', function () {
+    const eventos = [
+        { id: 1, data: '2026-11-28', criado_em: '2026-11-01T12:00:00Z' },
+        { id: 2, data: '2027-01-04', criado_em: '2026-11-29T12:00:00Z' } // adiada de 26/12
+    ];
+    const r = montarEdicoes(eventos, AGORA);
+    const dez = r.edicoes.find(function (e) { return e.chave === '2'; });
+    assert.equal(dez.inicio, '2026-11-29T03:00:00.000Z');
+    assert.equal(dez.fim, '2027-01-05T03:00:00.000Z');
+    assert.equal(r.atual, '2');
+    assert.equal(r.edicoes[0].chave, '2', 'mais nova primeiro');
 });
 
-test('rótulo e lista de edições', function () {
-    assert.equal(ev.rotuloDaEdicao('2026-12'), 'Dezembro/2026 · sáb 26/12');
-    const lista = ev.listarEdicoes(em('2026-11-30T12:00:00-03:00'), 2);
-    assert.deepEqual(lista.map(function (e) { return e.chave; }), ['2026-12', '2026-11', '2026-10']);
-    assert.equal(lista[0].atual, true);
+test('depois que a data passa, pedidos novos vão para "data a definir" a partir do dia seguinte', function () {
+    const r = montarEdicoes([{ id: 1, data: '2026-11-28', criado_em: '2026-11-01T12:00:00Z' }], AGORA);
+    assert.equal(r.atual, 'proxima');
+    const prox = r.edicoes[0];
+    assert.equal(prox.aberta, true);
+    assert.equal(prox.inicio, '2026-11-29T03:00:00.000Z');
+    assert.equal(prox.fim, null);
+    assert.equal(r.edicoes[1].passou, true);
 });
 
-test('período inválido cai na edição atual', function () {
-    const agora = em('2026-11-30T12:00:00-03:00');
-    assert.equal(ev.resolverPeriodo('ed:2026-13', agora).periodo, 'ed:2026-12');
-    assert.equal(ev.resolverPeriodo("'; DROP", agora).periodo, 'ed:2026-12');
-    assert.equal(ev.resolverPeriodo('all', agora).inicio, null);
-    const hoje = ev.resolverPeriodo('today', agora);
+test('no próprio dia do evento a edição ainda é a atual, até 23:59 de Brasília', function () {
+    const ev = [{ id: 1, data: '2026-12-26', criado_em: '2026-11-01T12:00:00Z' }];
+    assert.equal(montarEdicoes(ev, em('2026-12-26T23:59:00-03:00')).atual, '1');
+    assert.equal(montarEdicoes(ev, em('2026-12-26T23:59:00-03:00')).edicoes[0].hoje, true);
+    // 02:00 UTC do dia 27 ainda é dia 26 em Brasília.
+    assert.equal(montarEdicoes(ev, em('2026-12-27T02:00:00Z')).atual, '1');
+    assert.equal(montarEdicoes(ev, em('2026-12-27T00:01:00-03:00')).atual, 'proxima');
+});
+
+test('primeira data cadastrada depois do evento não gera janela vazia', function () {
+    const r = montarEdicoes([{ id: 1, data: '2026-11-28', criado_em: '2026-11-30T12:00:00Z' }], AGORA);
+    const ed = r.edicoes.find(function (e) { return e.chave === '1'; });
+    assert.ok(ed.inicio < ed.fim);
+});
+
+test('período: edição pela chave, outros períodos e valor inválido', function () {
+    const info = montarEdicoes([{ id: 7, data: '2026-12-26', criado_em: '2026-11-30T15:00:00Z' }], AGORA);
+    assert.equal(resolverPeriodo('ed:7', info, AGORA).periodo, 'ed:7');
+    assert.equal(resolverPeriodo('ed:999', info, AGORA).periodo, 'ed:7', 'chave inexistente cai na atual');
+    assert.equal(resolverPeriodo("'; DROP", info, AGORA).periodo, 'ed:7');
+    assert.equal(resolverPeriodo('all', info, AGORA).inicio, null);
+    const hoje = resolverPeriodo('today', info, AGORA);
     assert.equal(hoje.inicio, '2026-11-30T03:00:00.000Z');
     assert.equal(hoje.fim, '2026-12-01T03:00:00.000Z');
+});
+
+test('datas inválidas são recusadas', function () {
+    ['2026-02-30', '2026-13-01', '26/12/2026', '2026-12-26T00:00', '', null].forEach(function (d) {
+        assert.equal(diaDeTexto(d), null, String(d));
+    });
+    assert.ok(diaDeTexto('2028-02-29'), 'ano bissexto');
 });

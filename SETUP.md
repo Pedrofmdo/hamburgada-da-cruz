@@ -335,15 +335,23 @@ site continua normal).
   `create-order` recusa pedir mais do que tem.
 - **Observacoes**: campo opcional no checkout (ate 300 caracteres), destacado
   no card do pedido no painel.
-- **Edicoes**: o evento e no **ultimo sabado do mes** (`api/_eventos.js`). O
-  painel filtra por edicao: do dia seguinte ao evento anterior ate o fim do dia
-  do evento, horario de Brasilia. Tambem filtra por busca, Pix/cartao,
-  consumir/retirar e cancelados; a Cozinha mostra o mais antigo primeiro.
+- **Data da Hamburgada** (`api/_eventos.js`, `api/admin-events.js`, tabela
+  `events`): um responsavel marca no topo do painel a data da proxima edicao
+  (normalmente o ultimo sabado, mas pode adiar mudando a data). Os pedidos de
+  uma edicao vao do dia seguinte a edicao anterior ate o fim do dia dela,
+  horario de Brasilia. Depois que o dia passa, o painel pede a data da
+  proxima; ate la, os pedidos novos ficam em "Proxima Hamburgada (data a
+  definir)". Mudar ou desmarcar a data nunca mexe nos pedidos.
+- Filtros: busca, Pix/cartao, consumir/retirar e cancelados; a Cozinha mostra
+  o mais antigo primeiro.
 
-### Migracao
+### Migracoes
 
-Rode [`migrations/004_estoque_observacoes.sql`](migrations/004_estoque_observacoes.sql)
-no Neon **antes** do deploy. Sem ela o pedido nao grava (coluna `notes`).
+Rode no Neon **antes** do deploy:
+[`migrations/004_estoque_observacoes.sql`](migrations/004_estoque_observacoes.sql)
+(sem ela o pedido nao grava — coluna `notes`) e
+[`migrations/005_datas_hamburgada.sql`](migrations/005_datas_hamburgada.sql)
+(sem ela o painel funciona, mas nao deixa marcar data).
 
 ### Testes
 
@@ -386,7 +394,9 @@ O banco de teste e **apagado e recriado**; o teste so aceita `localhost`.
 | [`api/admin-update-order.js`](api/admin-update-order.js) | Muda o estado de preparo (so em pedido pago) |
 | [`migrations/002_preparo.sql`](migrations/002_preparo.sql) | Colunas de preparo + CHECK constraint |
 | [`api/_catalog.js`](api/_catalog.js) | Le o cardapio do banco (fonte de verdade do preco e do estoque) |
-| [`api/_eventos.js`](api/_eventos.js) | Datas das edicoes (ultimo sabado do mes) |
+| [`api/_eventos.js`](api/_eventos.js) | Edicoes a partir das datas marcadas no painel |
+| [`api/admin-events.js`](api/admin-events.js) | Marcar, adiar e desmarcar a data da Hamburgada |
+| [`migrations/005_datas_hamburgada.sql`](migrations/005_datas_hamburgada.sql) | Tabela `events` (datas das edicoes) |
 | [`api/menu.js`](api/menu.js) | Publico: cardapio do site, sem expor estoque |
 | [`api/menu-status.js`](api/menu-status.js) | Publico: o que esta esgotado (paginas antigas em cache) |
 | [`api/admin-products.js`](api/admin-products.js) | Aba Estoque do painel |

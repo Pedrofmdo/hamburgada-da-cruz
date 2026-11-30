@@ -6,7 +6,8 @@
 //  Protegido por senha (header x-admin-password).
 //
 //  Query params (todos opcionais):
-//    periodo = ed:AAAA-MM | today | 7d | all   (padrão: edição atual)
+//    periodo = ed:<id> | ed:proxima | today | 7d | all   (padrão: edição atual)
+//              As edições são as datas marcadas no painel (api/_eventos.js).
 //    status  = queue | delivered | pending | canceled | all  (padrão: queue)
 //    pagamento = pix | credit_card | all
 //    local   = dinein | pickup | all
@@ -19,7 +20,7 @@
 // ─────────────────────────────────────────────────────────────
 const { sql } = require('@vercel/postgres');
 const { checkAdminAuth } = require('./_auth');
-const { resolverPeriodo, listarEdicoes } = require('./_eventos');
+const { resolverPeriodo, carregarEdicoes } = require('./_eventos');
 
 const MAX_ROWS = 300;
 const STATUS = ['queue', 'delivered', 'pending', 'canceled', 'all'];
@@ -49,7 +50,8 @@ module.exports = async (req, res) => {
 
     try {
         const query = req.query || {};
-        const per = resolverPeriodo(query.periodo);
+        const edicoes = await carregarEdicoes();
+        const per = resolverPeriodo(query.periodo, edicoes);
         const status = umDe(query.status, STATUS, 'queue');
         const pagamento = umDe(query.pagamento, ['pix', 'credit_card'], null);
         const local = umDe(query.local, ['dinein', 'pickup'], null);
@@ -157,7 +159,8 @@ module.exports = async (req, res) => {
             periodo: per.periodo,
             status: status,
             ordem: ordem,
-            edicoes: listarEdicoes(new Date(), 11)
+            edicoes: edicoes.edicoes,
+            edicao_atual: edicoes.atual
         });
     } catch (err) {
         console.error('Erro em admin-orders:', err);

@@ -113,6 +113,32 @@
         .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: pulse 2s infinite; }
         @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
+        /* ===== Data da Hamburgada ===== */
+        .hamburgada {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px 18px;
+            padding: 16px 18px;
+            margin-bottom: 16px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-glow);
+            border-left: 4px solid var(--gold);
+            border-radius: var(--radius-md);
+        }
+        .hamburgada.alerta { border-color: rgba(196, 75, 45, 0.55); border-left-color: var(--ember); background: rgba(196, 75, 45, 0.08); }
+        .hamburgada .hb-icone { font-size: 1.5rem; color: var(--gold); }
+        .hamburgada.alerta .hb-icone { color: var(--ember); }
+        .hb-texto { flex: 1 1 260px; }
+        .hb-titulo { font-size: 1rem; font-weight: 600; }
+        .hb-titulo b { color: var(--gold); }
+        .hamburgada.alerta .hb-titulo b { color: var(--text-primary); }
+        .hb-sub { font-size: 0.8rem; color: var(--text-muted); margin-top: 3px; line-height: 1.45; }
+        .hb-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .hb-acoes input[type="date"] { width: auto; padding: 8px 10px; color-scheme: dark; }
+        .hb-erro { flex-basis: 100%; color: var(--ember); font-size: 0.82rem; }
+        .hb-erro:empty { display: none; }
+
         /* ===== Menu principal: Pedidos | Estoque ===== */
         .main-nav {
             display: grid;
@@ -580,6 +606,9 @@
             <div class="live"><span class="dot"></span> <span>atualizando a cada 20s</span></div>
         </header>
 
+        <!-- Data da Hamburgada: define a contagem dos pedidos -->
+        <section class="hamburgada" id="hamburgada" aria-live="polite" hidden></section>
+
         <nav class="main-nav" role="tablist" aria-label="Seções do painel">
             <button class="main-tab" role="tab" data-vista="pedidos" aria-selected="true" aria-controls="vista-pedidos">
                 <i class="fas fa-receipt"></i> Pedidos <span class="count" id="c-fila">0</span>
@@ -771,14 +800,14 @@
 
             // ══════════════════ PEDIDOS ══════════════════
 
-            function renderPeriodos(edicoes, atual) {
+            function renderPeriodos(edicoes, atual, edicaoAtual) {
                 // Só reconstrói se mudou — evita fechar o select aberto.
-                var assinatura = edicoes.map(function (e) { return e.chave; }).join(',');
+                var assinatura = edicaoAtual + '|' + edicoes.map(function (e) { return e.chave + ':' + e.rotulo; }).join(',');
                 if (periodoEl.dataset.assinatura !== assinatura) {
-                    var html = '<optgroup label="Edições (último sábado do mês)">' +
+                    var html = '<optgroup label="Hamburgadas">' +
                         edicoes.map(function (e) {
-                            return '<option value="ed:' + esc(e.chave) + '">' +
-                                (e.atual ? 'Próxima / atual — ' : '') + esc(e.rotulo) + '</option>';
+                            return '<option value="ed:' + esc(e.chave) + '">' + esc(e.rotulo) +
+                                (e.chave === edicaoAtual ? ' — atual' : '') + '</option>';
                         }).join('') + '</optgroup>' +
                         '<optgroup label="Outros períodos">' +
                         '<option value="today">Hoje</option>' +
@@ -959,7 +988,8 @@
                 return api('/api/admin-orders?' + p.toString()).then(function (d) {
                     var isFirstLoad = knownPaid === null;
                     if (isFirstLoad) knownPaid = new Set();
-                    renderPeriodos(d.edicoes || [], d.periodo);
+                    renderPeriodos(d.edicoes || [], d.periodo, d.edicao_atual);
+                    renderHamburgada(d.edicoes || []);
                     renderSummary(d.summary);
                     renderOrders(d.orders, isFirstLoad);
                     avisoEl.hidden = !d.summary.truncated;
@@ -969,6 +999,131 @@
                     updatedEl.textContent = new Date().toLocaleTimeString('pt-BR');
                 });
             }
+
+            // ══════════════════ DATA DA HAMBURGADA ══════════════════
+
+            var hbEl = $('hamburgada');
+            var hbEdicoes = null;
+            var hbEditando = false;   // formulário "mudar data" aberto
+
+            function diaMais(dataTexto, n) {
+                var p = dataTexto.split('-').map(Number);
+                var d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + n));
+                return d.toISOString().slice(0, 10);
+            }
+            function quando(e) {
+                if (e.hoje) return 'é <b>hoje</b>!';
+                if (e.dias_para === 1) return 'é amanhã';
+                return 'daqui a ' + e.dias_para + ' dias';
+            }
+
+            // forcar = true logo depois de salvar (o campo ainda tem a data digitada).
+            function renderHamburgada(edicoes, forcar) {
+                hbEdicoes = edicoes;
+                if (!forcar) {
+                    if (hbEditando) return;
+                    // Alguém escolhendo a data agora: o refresh não pode apagar.
+                    var campo = hbEl.querySelector('input[type="date"]');
+                    if (campo && (campo.value || hbEl.contains(document.activeElement))) return;
+                }
+                // Datas cadastradas, da mais nova para a mais velha.
+                var marcadas = edicoes.filter(function (e) { return !e.aberta; });
+                var ultima = marcadas[0] || null;
+                var futuras = marcadas.filter(function (e) { return !e.passou; })
+                    .sort(function (a, b) { return a.data < b.data ? -1 : 1; });
+                var proxima = futuras[0] || null;
+                var minimo = ultima ? diaMais(ultima.data, 1) : '';
+
+                hbEl.hidden = false;
+                if (proxima) {
+                    hbEl.className = 'hamburgada';
+                    hbEl.innerHTML =
+                        '<i class="fas fa-calendar-check hb-icone" aria-hidden="true"></i>' +
+                        '<div class="hb-texto"><div class="hb-titulo">Próxima Hamburgada: <b>' +
+                        esc(proxima.rotulo.replace('Hamburgada de ', '')) + '</b> · ' + quando(proxima) + '</div>' +
+                        '<div class="hb-sub">Contando os pedidos de ' + esc(proxima.inicio_rotulo) + ' até o fim do dia da Hamburgada. Se adiar, é só mudar a data.</div></div>' +
+                        '<div class="hb-acoes">' +
+                        '<button type="button" class="mini" data-hb="editar" data-id="' + proxima.id + '" data-data="' + esc(proxima.data) + '">Mudar data / adiar</button>' +
+                        (ultima && ultima.id === proxima.id
+                            ? '<button type="button" class="mini perigo" data-hb="desmarcar" data-id="' + proxima.id + '">Desmarcar</button>' : '') +
+                        '</div>';
+                    return;
+                }
+
+                hbEl.className = 'hamburgada alerta';
+                hbEl.innerHTML =
+                    '<i class="fas fa-calendar-plus hb-icone" aria-hidden="true"></i>' +
+                    '<div class="hb-texto"><div class="hb-titulo">' +
+                    (ultima ? 'A Hamburgada de <b>' + esc(ultima.rotulo.replace('Hamburgada de ', '')) + '</b> já aconteceu.' : 'Nenhuma Hamburgada marcada ainda.') +
+                    ' Marque a data da próxima.</div>' +
+                    '<div class="hb-sub">Até marcar, os pedidos novos ficam em "Próxima Hamburgada (data a definir)" — nenhum se perde.</div></div>' +
+                    '<form class="hb-acoes" data-hb-form="create">' +
+                    '<input class="field" type="date" name="data" required aria-label="Data da próxima Hamburgada"' + (minimo ? ' min="' + minimo + '"' : '') + '>' +
+                    '<button type="submit" class="btn-pri">Marcar data</button>' +
+                    '<span class="hb-erro" role="alert"></span></form>';
+            }
+
+            function abrirEdicaoData(id, data) {
+                hbEditando = true;
+                hbEl.innerHTML =
+                    '<i class="fas fa-calendar-days hb-icone" aria-hidden="true"></i>' +
+                    '<div class="hb-texto"><div class="hb-titulo">Nova data da Hamburgada</div>' +
+                    '<div class="hb-sub">Os pedidos continuam os mesmos; só muda até quando eles contam para esta edição.</div></div>' +
+                    '<form class="hb-acoes" data-hb-form="update" data-id="' + id + '">' +
+                    '<input class="field" type="date" name="data" required value="' + esc(data) + '" aria-label="Nova data">' +
+                    '<button type="submit" class="btn-pri">Salvar data</button>' +
+                    '<button type="button" class="btn-sec" data-hb="fechar">Cancelar</button>' +
+                    '<span class="hb-erro" role="alert"></span></form>';
+                hbEl.querySelector('input').focus();
+            }
+
+            function carregarHamburgada() {
+                return api('/api/admin-events').then(function (d) { renderHamburgada(d.edicoes); });
+            }
+
+            // Depois de mudar a data, volta o filtro para a edição atual.
+            function aposMudarData(d) {
+                hbEditando = false;
+                filtro.periodo = '';
+                renderHamburgada(d.edicoes, true);
+                return load();
+            }
+
+            hbEl.addEventListener('click', function (e) {
+                var b = e.target.closest ? e.target.closest('[data-hb]') : null;
+                if (!b) return;
+                var acao = b.dataset.hb;
+                if (acao === 'editar') return abrirEdicaoData(b.dataset.id, b.dataset.data);
+                if (acao === 'fechar') { hbEditando = false; renderHamburgada(hbEdicoes || [], true); return; }
+                if (acao === 'desmarcar') {
+                    if (!confirm('Desmarcar esta Hamburgada?\n\nNenhum pedido é apagado. Eles voltam a contar como "data a definir".')) return;
+                    b.disabled = true;
+                    api('/api/admin-events', { body: { action: 'delete', id: parseInt(b.dataset.id, 10) } })
+                        .then(aposMudarData)
+                        .catch(function (err) { tratarErro(err); b.disabled = false; });
+                }
+            });
+
+            hbEl.addEventListener('submit', function (e) {
+                var form = e.target.closest('[data-hb-form]');
+                if (!form) return;
+                e.preventDefault();
+                var erro = form.querySelector('.hb-erro');
+                var data = form.elements.data.value;
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) { erro.textContent = 'Escolha a data.'; return; }
+                var body = form.dataset.hbForm === 'update'
+                    ? { action: 'update', id: parseInt(form.dataset.id, 10), data: data }
+                    : { action: 'create', data: data };
+                var botao = form.querySelector('[type="submit"]');
+                botao.disabled = true;
+                api('/api/admin-events', { body: body })
+                    .then(aposMudarData)
+                    .catch(function (err) {
+                        if (err.message === 'unauthorized') return tratarErro(err);
+                        erro.textContent = err.message;
+                        botao.disabled = false;
+                    });
+            });
 
             // ══════════════════ ESTOQUE ══════════════════
 
@@ -1066,7 +1221,7 @@
 
             function renderEstoque(d) {
                 catalogo = d;
-                $('edicao-estoque').textContent = '"Vendidos" conta os pedidos pagos da edição ' + (d.edicao ? d.edicao.rotulo : '') + '.';
+                $('edicao-estoque').textContent = '"Vendidos" conta os pedidos pagos da ' + (d.edicao ? d.edicao.rotulo : 'edição atual') + '.';
                 setCount('c-esgotados', d.esgotados, 'alerta');
 
                 var ativos = d.itens.filter(function (p) { return p.active; });
@@ -1111,9 +1266,9 @@
 
             function load(automatico) {
                 if (vista === 'estoque') {
-                    if (automatico && estoqueOcupado()) return Promise.resolve();
-                    // Mantém o contador da fila atualizado mesmo no estoque.
-                    return carregarEstoque();
+                    var hb = carregarHamburgada().catch(function (e) { if (e.message === 'unauthorized') throw e; });
+                    if (automatico && estoqueOcupado()) return hb;
+                    return Promise.all([carregarEstoque(), hb]);
                 }
                 return carregarPedidos().then(function () {
                     // Contador de esgotados no menu, sem atrapalhar.

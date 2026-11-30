@@ -100,7 +100,8 @@ const q = function (text, params) { return pool.query(text, params); };
 async function recriarBanco() {
     await q('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
     const arquivos = ['schema.sql', 'migrations/001_infinitepay.sql', 'migrations/002_preparo.sql',
-        'migrations/003_disponibilidade.sql', 'migrations/004_estoque_observacoes.sql'];
+        'migrations/003_disponibilidade.sql', 'migrations/004_estoque_observacoes.sql',
+        'migrations/005_datas_hamburgada.sql'];
     for (const f of arquivos) {
         await q(fs.readFileSync(path.join(ROOT, f), 'utf8'));
     }
@@ -326,7 +327,9 @@ test('rotas do painel exigem a senha certa', async function () {
         ['admin-products', 'GET', undefined],
         ['admin-products', 'POST', { action: 'set_stock', id: 1, stock: 0 }],
         ['admin-update-order', 'POST', { id: '00000000-0000-0000-0000-000000000000', prep_status: 'delivered' }],
-        ['admin-cancel-order', 'POST', { todos_antigos: true }]
+        ['admin-cancel-order', 'POST', { todos_antigos: true }],
+        ['admin-events', 'GET', undefined],
+        ['admin-events', 'POST', { action: 'create', data: '2030-01-01' }]
     ];
     for (const [nome, metodo, body] of rotas) {
         const sem = await chamar(nome, { method: metodo, body: body });
@@ -488,18 +491,80 @@ test('filtros de pedido: busca, cancelados, pagamento, local e ordem', async fun
     // Valores fora da lista caem no padrão, sem erro.
     const lixo = await chamar('admin-orders', { admin: true, query: { periodo: "ed:2026-13'; --", status: 'x', pagamento: 'y', ordem: 'z' } });
     assert.equal(lixo.status, 200);
-    assert.match(lixo.body.periodo, /^ed:\d{4}-\d{2}$/);
+    assert.equal(lixo.body.periodo, 'ed:' + lixo.body.edicao_atual, 'cai na edição atual');
 });
 
-test('período por edição pega o pedido da semana anterior ao evento', async function () {
+// ══════════════════ Datas da Hamburgada ══════════════════
+
+async function marcar(data) {
+    return chamar('admin-events', { admin: true, body: { action: 'create', data: data } });
+}
+
+test('datas: validação, ordem e duplicidade', async function () {
+    await q('DELETE FROM events');
+    for (const ruim of ['2026-02-30', '28/12/2026', "2026-12-28'; DROP TABLE events; --", '', '1999-01-01']) {
+        const r = await marcar(ruim);
+        assert.equal(r.status, 400, String(ruim));
+    }
+    const ok = await marcar('2040-11-24');
+    assert.equal(ok.status, 200);
+    const antes = await marcar('2040-11-20');
+    assert.equal(antes.status, 400, 'nova data precisa ser depois da última');
+    const igual = await marcar('2040-11-24');
+    assert.equal(igual.status, 400);
+    const acao = await chamar('admin-events', { admin: true, body: { action: 'truncate' } });
+    assert.equal(acao.status, 400);
+});
+
+test('marcar, adiar e desmarcar mudam a contagem sem mexer nos pedidos', async function () {
+    await q('DELETE FROM events');
     await q('DELETE FROM orders');
-    const dentro = await novoPedido([{ id: 1, quantity: 1 }]);
-    const fora = await novoPedido([{ id: 1, quantity: 1 }]);
-    // Terça antes do evento de 28/11/2026 e o dia seguinte ao evento.
-    await q("UPDATE orders SET created_at = '2026-11-24T15:00:00-03:00' WHERE id = $1", [dentro.body.order_id]);
-    await q("UPDATE orders SET created_at = '2026-11-29T00:30:00-03:00' WHERE id = $1", [fora.body.order_id]);
-    const r = await chamar('admin-orders', { admin: true, query: { periodo: 'ed:2026-11', status: 'all' } });
-    assert.deepEqual(r.body.orders.map(function (o) { return o.id; }), [dentro.body.order_id]);
-    const dez = await chamar('admin-orders', { admin: true, query: { periodo: 'ed:2026-12', status: 'all' } });
-    assert.deepEqual(dez.body.orders.map(function (o) { return o.id; }), [fora.body.order_id]);
+    // Edição passada (já cadastrada há tempo) e pedidos em volta dela.
+    await q("INSERT INTO events (event_date, created_at) VALUES ('2026-10-31', '2026-10-01T12:00:00Z')");
+    const antes = await novoPedido([{ id: 1, quantity: 1 }]);
+    const depois = await novoPedido([{ id: 1, quantity: 1 }]);
+    const muitoDepois = await novoPedido([{ id: 1, quantity: 1 }]);
+    await q("UPDATE orders SET created_at = '2026-10-30T19:00:00-03:00' WHERE id = $1", [antes.body.order_id]);
+    await q("UPDATE orders SET created_at = '2026-11-03T10:00:00-03:00' WHERE id = $1", [depois.body.order_id]);
+    await q("UPDATE orders SET created_at = '2026-12-02T10:00:00-03:00' WHERE id = $1", [muitoDepois.body.order_id]);
+
+    const ids = function (r) { return r.body.orders.map(function (o) { return o.id; }).sort(); };
+    const ver = function (periodo) {
+        return chamar('admin-orders', { admin: true, query: { periodo: periodo, status: 'all' } });
+    };
+
+    // Sem próxima marcada: pedidos depois do evento ficam em "data a definir".
+    let r = await ver('');
+    assert.equal(r.body.edicao_atual, 'proxima');
+    assert.deepEqual(ids(r), [depois.body.order_id, muitoDepois.body.order_id].sort());
+    const outubro = r.body.edicoes.find(function (e) { return e.data === '2026-10-31'; });
+    r = await ver('ed:' + outubro.chave);
+    assert.deepEqual(ids(r), [antes.body.order_id]);
+
+    // Marca a próxima para 28/11/2040 (futuro): vira a atual e herda os pedidos.
+    const m = await marcar('2040-11-24');
+    assert.equal(m.body.atual, String(m.body.id));
+    r = await ver('');
+    assert.deepEqual(ids(r), [depois.body.order_id, muitoDepois.body.order_id].sort());
+
+    // Adiar (mudar a data) não pode passar da anterior.
+    const ruim = await chamar('admin-events', { admin: true, body: { action: 'update', id: m.body.id, data: '2026-10-30' } });
+    assert.equal(ruim.status, 400);
+    // Mudar para 01/12/2026 tira o pedido de 02/12 da edição (vai para "data a definir").
+    const adia = await chamar('admin-events', { admin: true, body: { action: 'update', id: m.body.id, data: '2026-12-01' } });
+    assert.equal(adia.status, 200);
+    r = await ver('ed:' + m.body.id);
+    assert.deepEqual(ids(r), [depois.body.order_id]);
+
+    // Só a última pode ser desmarcada; desmarcar não apaga pedido.
+    const naoUltima = await chamar('admin-events', { admin: true, body: { action: 'delete', id: Number(outubro.chave) } });
+    assert.equal(naoUltima.status, 409);
+    const desm = await chamar('admin-events', { admin: true, body: { action: 'delete', id: m.body.id } });
+    assert.equal(desm.status, 200);
+    const total = await q('SELECT count(*)::int AS n FROM orders');
+    assert.equal(total.rows[0].n, 3);
+
+    // O estoque mostra "vendidos" da edição atual.
+    const est = await chamar('admin-products', { admin: true });
+    assert.equal(est.body.edicao.chave, 'proxima');
 });

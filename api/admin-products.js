@@ -19,7 +19,7 @@
 const { sql } = require('@vercel/postgres');
 const { checkAdminAuth } = require('./_auth');
 const { CATEGORIAS, IMAGENS, IMAGEM_PADRAO, listarProdutos, aVenda } = require('./_catalog');
-const { edicaoAtual, janelaDaEdicao, rotuloDaEdicao } = require('./_eventos');
+const { carregarEdicoes } = require('./_eventos');
 
 const MAX_ESTOQUE = 100000;
 
@@ -70,14 +70,13 @@ function idDe(valor) {
 }
 
 // Quanto de cada produto foi vendido (pago) na edição atual.
-async function vendidosNaEdicao(chave) {
-    const j = janelaDaEdicao(chave);
+async function vendidosNaEdicao(ed) {
     const r = await sql`
         SELECT (e ->> 'id')::int AS id, sum((e ->> 'quantity')::int)::int AS qtd
         FROM orders, jsonb_array_elements(orders.items) AS e
         WHERE status = 'approved'
-          AND created_at >= ${j.inicio.toISOString()}::timestamptz
-          AND created_at <  ${j.fim.toISOString()}::timestamptz
+          AND (${ed.inicio}::timestamptz IS NULL OR created_at >= ${ed.inicio}::timestamptz)
+          AND (${ed.fim}::timestamptz IS NULL OR created_at < ${ed.fim}::timestamptz)
         GROUP BY 1
     `;
     const mapa = {};
@@ -193,7 +192,8 @@ module.exports = async (req, res) => {
 
     try {
         if (req.method === 'GET') {
-            const edicao = edicaoAtual();
+            const info = await carregarEdicoes();
+            const edicao = info.edicoes.find(function (e) { return e.chave === info.atual; });
             const [produtos, vendidos] = await Promise.all([
                 listarProdutos({ incluirForaDoCardapio: true }),
                 vendidosNaEdicao(edicao)
@@ -209,7 +209,7 @@ module.exports = async (req, res) => {
             return res.status(200).json({
                 itens: itens,
                 esgotados: itens.filter(function (i) { return i.active && !i.a_venda; }).length,
-                edicao: { chave: edicao, rotulo: rotuloDaEdicao(edicao) },
+                edicao: { chave: edicao.chave, rotulo: edicao.rotulo },
                 categorias: CATEGORIAS,
                 imagens: IMAGENS
             });

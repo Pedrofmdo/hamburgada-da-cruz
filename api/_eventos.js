@@ -3,107 +3,140 @@
 // ─────────────────────────────────────────────────────────────
 //  Edições da Hamburgada
 //
-//  O evento acontece uma vez por mês, no ÚLTIMO SÁBADO (é o que o
-//  site diz em "Sobre" e em "Contato"). Cada pedido pertence a uma
-//  edição: a que acontece no primeiro último-sábado a partir da
-//  data do pedido. Assim, quem encomenda na terça cai na edição do
-//  sábado seguinte, e o painel mostra tudo junto no dia do evento.
+//  A data de cada edição é MARCADA no painel por um responsável
+//  (tabela `events`, migração 005). Normalmente é o último sábado
+//  do mês, mas pode ser adiada: basta mudar a data.
 //
-//  Janela de uma edição: do dia seguinte ao evento anterior (00:00)
-//  até o fim do dia do evento (23:59), no horário de Brasília.
+//  Janela de pedidos de uma edição (horário de Brasília):
+//    início = dia seguinte à edição anterior, 00:00
+//             (a primeira edição cadastrada começa no dia em que foi
+//              cadastrada — ou no próprio dia dela, se for antes)
+//    fim    = fim do dia da edição (23:59)
 //
-//  Brasília não tem horário de verão desde 2019, por isso o fuso é
-//  fixo em -03:00.
+//  Depois que a última edição passa e ninguém marcou a próxima, os
+//  pedidos novos caem em "Próxima Hamburgada (data a definir)" —
+//  nenhum pedido fica sem edição. Quando a data for marcada, esses
+//  pedidos passam a contar nela.
+//
+//  Brasília não tem horário de verão desde 2019: fuso fixo -03:00.
 // ─────────────────────────────────────────────────────────────
+const { sql } = require('@vercel/postgres');
 
-const DIA_DO_EVENTO = 6;          // 0 = domingo ... 6 = sábado
-const FUSO_MS = 3 * 60 * 60 * 1000; // UTC-3
+const FUSO_MS = 3 * 60 * 60 * 1000;
 const DIA_MS = 24 * 60 * 60 * 1000;
-const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho',
-    'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+const DATA_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-// Datas de calendário são representadas como Date em UTC 00:00.
-function ultimoDiaDoEvento(ano, mes0) {
-    const ultimoDoMes = new Date(Date.UTC(ano, mes0 + 1, 0));
-    const recuo = (ultimoDoMes.getUTCDay() - DIA_DO_EVENTO + 7) % 7;
-    return new Date(Date.UTC(ano, mes0, ultimoDoMes.getUTCDate() - recuo));
+// Datas de calendário são Date em UTC 00:00.
+function diaDeTexto(texto) {
+    const m = DATA_RE.exec(String(texto || ''));
+    if (!m) return null;
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    // Recusa 31/02 e afins (o Date "rola" para o mês seguinte).
+    if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) {
+        return null;
+    }
+    return d;
 }
 
-// Data de calendário de hoje em Brasília.
-function diaEmBrasilia(agora) {
-    const local = new Date(agora.getTime() - FUSO_MS);
+function textoDeDia(d) {
+    return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' +
+        String(d.getUTCDate()).padStart(2, '0');
+}
+
+function diaEmBrasilia(instante) {
+    const local = new Date(new Date(instante).getTime() - FUSO_MS);
     return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()));
 }
 
-// Meia-noite de Brasília daquele dia de calendário, como instante real.
 function meiaNoiteBrasilia(dia) {
     return new Date(dia.getTime() + FUSO_MS);
 }
 
-function chaveDe(dia) {
-    return dia.getUTCFullYear() + '-' + String(dia.getUTCMonth() + 1).padStart(2, '0');
+function rotuloDeDia(dia) {
+    return SEMANA[dia.getUTCDay()] + ' ' + String(dia.getUTCDate()).padStart(2, '0') + '/' +
+        String(dia.getUTCMonth() + 1).padStart(2, '0') + '/' + dia.getUTCFullYear();
 }
 
-// Edição do momento: a deste mês se o evento ainda não passou,
-// senão a do mês que vem. No próprio dia do evento é a de hoje.
-function edicaoAtual(agora) {
+// Monta as edições a partir das datas cadastradas.
+//   eventos: [{ id, data: 'AAAA-MM-DD', criado_em }] em qualquer ordem
+// Devolve { edicoes (mais nova primeiro), atual (chave) }.
+function montarEdicoes(eventos, agora) {
     const hoje = diaEmBrasilia(agora || new Date());
-    let evento = ultimoDiaDoEvento(hoje.getUTCFullYear(), hoje.getUTCMonth());
-    if (hoje.getTime() > evento.getTime()) {
-        evento = ultimoDiaDoEvento(hoje.getUTCFullYear(), hoje.getUTCMonth() + 1);
+    const ordenados = eventos.slice().sort(function (a, b) { return a.data < b.data ? -1 : 1; });
+
+    const lista = ordenados.map(function (e, i) {
+        const dia = diaDeTexto(e.data);
+        let inicioDia;
+        if (i === 0) {
+            const criado = diaEmBrasilia(e.criado_em || agora || new Date());
+            inicioDia = criado.getTime() < dia.getTime() ? criado : dia;
+        } else {
+            inicioDia = new Date(diaDeTexto(ordenados[i - 1].data).getTime() + DIA_MS);
+        }
+        return {
+            chave: String(e.id),
+            id: Number(e.id),
+            data: e.data,
+            rotulo: 'Hamburgada de ' + rotuloDeDia(dia),
+            inicio: meiaNoiteBrasilia(inicioDia).toISOString(),
+            inicio_rotulo: rotuloDeDia(inicioDia),
+            fim: meiaNoiteBrasilia(new Date(dia.getTime() + DIA_MS)).toISOString(),
+            passou: hoje.getTime() > dia.getTime(),
+            hoje: hoje.getTime() === dia.getTime(),
+            dias_para: Math.round((dia.getTime() - hoje.getTime()) / DIA_MS),
+            aberta: false
+        };
+    });
+
+    const ultima = lista[lista.length - 1];
+    if (!ultima || ultima.passou) {
+        lista.push({
+            chave: 'proxima',
+            id: null,
+            data: null,
+            rotulo: 'Próxima Hamburgada (data a definir)',
+            inicio: ultima ? ultima.fim : null,
+            inicio_rotulo: ultima ? rotuloDeDia(new Date(diaDeTexto(ultima.data).getTime() + DIA_MS)) : null,
+            fim: null,
+            passou: false,
+            hoje: false,
+            dias_para: null,
+            aberta: true
+        });
     }
-    return chaveDe(evento);
+
+    // Atual = a primeira que ainda não passou (ou o "a definir").
+    const atual = lista.find(function (e) { return !e.passou; });
+    return { edicoes: lista.reverse(), atual: atual.chave };
 }
 
-const CHAVE_RE = /^(20\d{2})-(0[1-9]|1[0-2])$/;
-
-function chaveValida(chave) {
-    return CHAVE_RE.test(String(chave || ''));
-}
-
-// { inicio, fim } como Date (fim exclusivo) e o dia do evento.
-function janelaDaEdicao(chave) {
-    const m = CHAVE_RE.exec(String(chave || ''));
-    if (!m) return null;
-    const ano = Number(m[1]);
-    const mes0 = Number(m[2]) - 1;
-    const evento = ultimoDiaDoEvento(ano, mes0);
-    const anterior = ultimoDiaDoEvento(ano, mes0 - 1);
-    return {
-        inicio: meiaNoiteBrasilia(new Date(anterior.getTime() + DIA_MS)),
-        fim: meiaNoiteBrasilia(new Date(evento.getTime() + DIA_MS)),
-        dia: evento
-    };
-}
-
-function rotuloDaEdicao(chave) {
-    const j = janelaDaEdicao(chave);
-    if (!j) return '';
-    const d = j.dia;
-    return MESES[d.getUTCMonth()] + '/' + d.getUTCFullYear() + ' · sáb ' +
-        String(d.getUTCDate()).padStart(2, '0') + '/' + String(d.getUTCMonth() + 1).padStart(2, '0');
-}
-
-// A edição atual e as `quantas` anteriores, da mais nova para a mais velha.
-function listarEdicoes(agora, quantas) {
-    const atual = edicaoAtual(agora);
-    const ano = Number(atual.slice(0, 4));
-    const mes0 = Number(atual.slice(5, 7)) - 1;
-    const lista = [];
-    for (let i = 0; i <= quantas; i++) {
-        const chave = chaveDe(new Date(Date.UTC(ano, mes0 - i, 1)));
-        lista.push({ chave: chave, rotulo: rotuloDaEdicao(chave), atual: i === 0 });
+async function listarEventos() {
+    try {
+        const r = await sql`
+            SELECT id, event_date::text AS data, created_at AS criado_em
+            FROM events
+            ORDER BY event_date
+        `;
+        return r.rows;
+    } catch (err) {
+        if (err && err.code === '42P01') { // tabela ainda não existe
+            console.error('Tabela events não existe — rode migrations/005_datas_hamburgada.sql');
+            return [];
+        }
+        throw err;
     }
-    return lista;
 }
 
-// Converte o filtro de período do painel em { inicio, fim } (ISO ou null).
-//   'ed:2026-12' → janela daquela edição
-//   'today'      → hoje, em Brasília
-//   '7d'         → últimas 168 horas
-//   'all'        → sem filtro
+async function carregarEdicoes(agora) {
+    return montarEdicoes(await listarEventos(), agora);
+}
+
+// Converte o filtro de período do painel em { periodo, inicio, fim }.
+//   'ed:<id>' / 'ed:proxima' → janela daquela edição
+//   'today' → hoje em Brasília · '7d' → últimas 168h · 'all' → tudo
 // Valor desconhecido cai na edição atual.
-function resolverPeriodo(periodo, agora) {
+function resolverPeriodo(periodo, info, agora) {
     agora = agora || new Date();
     const p = String(periodo || '');
 
@@ -114,11 +147,13 @@ function resolverPeriodo(periodo, agora) {
         return { periodo: 'today', inicio: inicio.toISOString(), fim: new Date(inicio.getTime() + DIA_MS).toISOString() };
     }
 
-    const chave = p.startsWith('ed:') && chaveValida(p.slice(3)) ? p.slice(3) : edicaoAtual(agora);
-    const j = janelaDaEdicao(chave);
-    return { periodo: 'ed:' + chave, inicio: j.inicio.toISOString(), fim: j.fim.toISOString() };
+    const chave = p.startsWith('ed:') ? p.slice(3) : info.atual;
+    const ed = info.edicoes.find(function (e) { return e.chave === chave; }) ||
+        info.edicoes.find(function (e) { return e.chave === info.atual; });
+    return { periodo: 'ed:' + ed.chave, inicio: ed.inicio, fim: ed.fim };
 }
 
 module.exports = {
-    edicaoAtual, janelaDaEdicao, rotuloDaEdicao, listarEdicoes, resolverPeriodo, chaveValida
+    montarEdicoes, carregarEdicoes, listarEventos, resolverPeriodo,
+    diaDeTexto, textoDeDia, diaEmBrasilia, rotuloDeDia
 };

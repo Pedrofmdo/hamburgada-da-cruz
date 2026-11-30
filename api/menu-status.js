@@ -4,13 +4,12 @@
 //  GET /api/menu-status
 //  Público. Diz quais itens estão esgotados agora.
 //
-//  O cardápio continua vindo do próprio site (script.js), então
-//  ele aparece na hora, sem esperar rede. Esta consulta só marca
-//  o que acabou. Se falhar, o site segue mostrando tudo — e quem
-//  barra o pedido de um item esgotado é o servidor, no
-//  create-order. A tela nunca é a única defesa.
+//  O site novo usa /api/menu (cardápio completo). Este endpoint
+//  fica para quem ainda está com a versão antiga da página aberta
+//  ou em cache. Se falhar, a página segue mostrando tudo — quem
+//  barra o pedido de um item esgotado é o create-order.
 // ─────────────────────────────────────────────────────────────
-const { idsEsgotados } = require('./_availability');
+const { listarProdutos, aVenda } = require('./_catalog');
 
 module.exports = async (req, res) => {
     if (req.method !== 'GET') {
@@ -18,15 +17,16 @@ module.exports = async (req, res) => {
         return res.status(405).json({ error: 'Método não permitido.' });
     }
 
-    // Durante o evento isso muda a qualquer momento: nada de cache.
     res.setHeader('Cache-Control', 'no-store, max-age=0');
 
     try {
-        const esgotados = await idsEsgotados();
-        return res.status(200).json({ esgotados: Array.from(esgotados) });
+        const produtos = await listarProdutos({ incluirForaDoCardapio: true });
+        const esgotados = produtos
+            .filter(function (p) { return !aVenda(p); })
+            .map(function (p) { return p.id; });
+        return res.status(200).json({ esgotados: esgotados });
     } catch (err) {
         console.error('Erro em menu-status:', err);
-        // Falhou? Melhor não esconder nada do que esconder errado.
         return res.status(200).json({ esgotados: [], erro: true });
     }
 };

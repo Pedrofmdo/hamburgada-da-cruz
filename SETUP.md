@@ -324,6 +324,37 @@ site continua normal).
 
 ---
 
+## 12. Estoque, cardapio no banco, observacoes e filtros por edicao
+
+- **Cardapio no banco** (tabela `products`): a aba **Estoque** do painel cria
+  produto, muda nome/preco/descricao/foto, repoe estoque, marca esgotado e tira
+  do cardapio. O site le de `/api/menu`; a lista em `script.js` e so plano B.
+- **Estoque**: vazio = sem controle. Com numero, baixa sozinho quando o
+  pagamento confirma (no webhook, no mesmo comando SQL que aprova, entao um
+  webhook repetido nao baixa duas vezes). Em 0 o item aparece esgotado e o
+  `create-order` recusa pedir mais do que tem.
+- **Observacoes**: campo opcional no checkout (ate 300 caracteres), destacado
+  no card do pedido no painel.
+- **Edicoes**: o evento e no **ultimo sabado do mes** (`api/_eventos.js`). O
+  painel filtra por edicao: do dia seguinte ao evento anterior ate o fim do dia
+  do evento, horario de Brasilia. Tambem filtra por busca, Pix/cartao,
+  consumir/retirar e cancelados; a Cozinha mostra o mais antigo primeiro.
+
+### Migracao
+
+Rode [`migrations/004_estoque_observacoes.sql`](migrations/004_estoque_observacoes.sql)
+no Neon **antes** do deploy. Sem ela o pedido nao grava (coluna `notes`).
+
+### Testes
+
+```bash
+TEST_DATABASE_URL=postgres://usuario@localhost:5432/banco_de_teste npm test
+```
+
+O banco de teste e **apagado e recriado**; o teste so aceita `localhost`.
+
+---
+
 ## Segurança (mantida)
 - [x] Preço **sempre** recalculado no servidor ([`api/create-order.js`](api/create-order.js)); o cliente manda só `id`+`quantidade`.
 - [x] O valor do Pix é o total calculado no servidor — o navegador não influencia o valor cobrado.
@@ -337,7 +368,7 @@ site continua normal).
 
 | Arquivo | Papel |
 |---|---|
-| [`api/_menu.js`](api/_menu.js) | Tabela de preços confiável (fonte de verdade, em centavos) |
+| [`api/_menu.js`](api/_menu.js) | Cardapio padrao: plano B se a tabela `products` nao existir |
 | [`api/_pix.js`](api/_pix.js) | **LEGADO** — Pix estatico, fora do fluxo desde a migracao para a InfinitePay |
 | [`api/create-order.js`](api/create-order.js) | Recalcula total, grava pedido, retorna `checkout_url` |
 | [`vendor/qrcode.js`](vendor/qrcode.js) | **LEGADO** — so era usado pela tela do Pix estatico |
@@ -354,9 +385,13 @@ site continua normal).
 | [`api/admin-orders.js`](api/admin-orders.js) | Lista os pedidos para o painel (protegido por senha) |
 | [`api/admin-update-order.js`](api/admin-update-order.js) | Muda o estado de preparo (so em pedido pago) |
 | [`migrations/002_preparo.sql`](migrations/002_preparo.sql) | Colunas de preparo + CHECK constraint |
-| [`api/_availability.js`](api/_availability.js) | Liga/desliga de item (so o estado; preco fica no _menu.js) |
-| [`api/menu-status.js`](api/menu-status.js) | Publico: diz ao site o que esta esgotado |
-| [`api/admin-menu.js`](api/admin-menu.js) | Aba Itens do painel (listar e alternar) |
+| [`api/_catalog.js`](api/_catalog.js) | Le o cardapio do banco (fonte de verdade do preco e do estoque) |
+| [`api/_eventos.js`](api/_eventos.js) | Datas das edicoes (ultimo sabado do mes) |
+| [`api/menu.js`](api/menu.js) | Publico: cardapio do site, sem expor estoque |
+| [`api/menu-status.js`](api/menu-status.js) | Publico: o que esta esgotado (paginas antigas em cache) |
+| [`api/admin-products.js`](api/admin-products.js) | Aba Estoque do painel |
+| [`migrations/004_estoque_observacoes.sql`](migrations/004_estoque_observacoes.sql) | Tabela `products` + `orders.notes` |
+| [`tests/`](tests/) | Testes das APIs (`npm test`) |
 | [`api/admin-cancel-order.js`](api/admin-cancel-order.js) | Cancela pedido parado ha mais de 10 min |
 | [`migrations/003_disponibilidade.sql`](migrations/003_disponibilidade.sql) | Tabela `menu_availability` |
 | [`api/_auth.js`](api/_auth.js) | Checagem da senha do painel, em tempo constante |

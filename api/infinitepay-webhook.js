@@ -20,6 +20,60 @@
 const { sql } = require('@vercel/postgres');
 const { checkPayment } = require('./_infinitepay');
 
+async function aprovarComBaixa(a) {
+    const r = await sql`
+        WITH aprovado AS (
+            UPDATE orders
+            SET status            = 'approved',
+                payment_method    = ${a.metodo},
+                paid_amount_cents = ${a.pago},
+                installments      = ${a.parcelas},
+                transaction_nsu   = ${a.tx},
+                invoice_slug      = ${a.slug},
+                receipt_url       = ${a.recibo},
+                updated_at        = now()
+            WHERE id = ${a.id}::uuid
+              AND status <> 'approved'
+            RETURNING items
+        ),
+        itens AS (
+            SELECT (e ->> 'id')::int AS id, sum((e ->> 'quantity')::int)::int AS qtd
+            FROM aprovado, jsonb_array_elements(aprovado.items) AS e
+            GROUP BY 1
+        ),
+        baixa AS (
+            UPDATE products p
+            SET stock = GREATEST(p.stock - itens.qtd, 0),
+                updated_at = now()
+            FROM itens
+            WHERE p.id = itens.id
+              AND p.stock IS NOT NULL
+            RETURNING p.id, p.stock
+        )
+        SELECT (SELECT count(*) FROM aprovado)::int AS aprovados,
+               (SELECT json_agg(baixa) FROM baixa) AS baixas
+    `;
+    return r.rows[0];
+}
+
+async function aprovarSemBaixa(a) {
+    const r = await sql`
+        UPDATE orders
+        SET status            = 'approved',
+            payment_method    = ${a.metodo},
+            paid_amount_cents = ${a.pago},
+            installments      = ${a.parcelas},
+            transaction_nsu   = ${a.tx},
+            invoice_slug      = ${a.slug},
+            receipt_url       = ${a.recibo},
+            updated_at        = now()
+        WHERE id = ${a.id}::uuid
+          AND status <> 'approved'
+        RETURNING id
+    `;
+    return { aprovados: r.rows.length, baixas: null };
+}
+
 module.exports = async (req, res) => {
     if (req.method !== 'POST') {
         res.setHeader('Allow', 'POST');
@@ -31,7 +85,7 @@ module.exports = async (req, res) => {
     const transactionNsu = body.transaction_nsu;
     const invoiceSlug = body.invoice_slug;
 
-    if (!orderNsu) {
+    if (!orderNsu || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(orderNsu))) {
         // Sem identificação do pedido não há o que reprocessar:
         // devolver 400 só faria a InfinitePay reenviar para sempre.
         console.error('Webhook sem order_nsu:', JSON.stringify(body).slice(0, 500));
@@ -85,21 +139,42 @@ module.exports = async (req, res) => {
             return res.status(200).json({ ok: true, ignored: 'valor insuficiente' });
         }
 
-        // ── 4. Aprovar ──
-        await sql`
-            UPDATE orders
-            SET status              = 'approved',
-                payment_method      = ${check.captureMethod},
-                paid_amount_cents   = ${paidCents},
-                installments        = ${check.installments},
-                transaction_nsu     = ${transactionNsu || null},
-                invoice_slug        = ${invoiceSlug || null},
-                receipt_url         = ${body.receipt_url || null},
-                updated_at          = now()
-            WHERE id = ${String(orderNsu)}::uuid
-        `;
+        // ── 4. Aprovar e dar baixa no estoque ──
+        // Um comando só, então é atômico: ou aprova E baixa, ou nada.
+        // `status <> 'approved'` é a trava contra baixa dupla — se a
+        // InfinitePay reenviar o webhook ao mesmo tempo, o segundo
+        // espera a linha e já encontra o pedido aprovado.
+        // Estoque NULL = sem controle, não é tocado. Nunca fica negativo.
+        const aprovacao = {
+            id: String(orderNsu),
+            metodo: check.captureMethod,
+            pago: paidCents,
+            parcelas: check.installments,
+            tx: transactionNsu || null,
+            slug: invoiceSlug || null,
+            recibo: body.receipt_url || null
+        };
 
-        console.log('Pedido aprovado:', orderNsu, check.captureMethod, paidCents);
+        let resultado;
+        try {
+            resultado = await aprovarComBaixa(aprovacao);
+        } catch (err) {
+            if (err && err.code === '42P01') {
+                // Tabela products ainda não existe (migração 004 não rodou):
+                // aprova sem estoque, pagamento não pode ficar travado.
+                console.error('products não existe — aprovando sem baixa de estoque.');
+                resultado = await aprovarSemBaixa(aprovacao);
+            } else {
+                throw err;
+            }
+        }
+
+        if (resultado.aprovados === 0) {
+            return res.status(200).json({ ok: true, already: 'approved' });
+        }
+
+        console.log('Pedido aprovado:', orderNsu, check.captureMethod, paidCents,
+            'baixa:', JSON.stringify(resultado.baixas || []));
         return res.status(200).json({ ok: true });
     } catch (err) {
         console.error('Erro no webhook da InfinitePay:', err);

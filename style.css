@@ -3140,3 +3140,21 @@ a {
     cursor: not-allowed;
     filter: grayscale(1);
 }
+
+/* ===== Observações do pedido (checkout) ===== */
+.form-field-notes { margin-top: 18px; }
+.form-field-notes textarea {
+    min-height: 64px;
+    line-height: 1.45;
+}
+/* O rótulo longo não pode passar por cima do contador. */
+.form-field-notes label { right: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notes-count {
+    position: absolute;
+    right: 0;
+    bottom: -20px;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+.notes-count.limite { color: var(--gold); }

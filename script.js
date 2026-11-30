@@ -245,11 +245,15 @@ function animateCounter(element, target) {
 })();
 
 // ===== Menu Data =====
+// Cardápio EMBUTIDO: aparece na hora e serve de plano B se a API
+// cair. O cardápio de verdade vem de /api/menu (banco, editado na
+// aba Estoque do painel) e substitui esta lista assim que chega.
+// Preço aqui é só exibição: o servidor recalcula tudo no pedido.
 var menuItemsData = [
     {
         id: 1,
         name: "Cheeseburger",
-        description: "Pão artesanal, hambúrguer 100g, queijo cheddar, alface, tomate e molho especial",
+        description: "Pão, hambúrguer 100g, 2 queijos e molho da casa",
         price: "R$ 18,00",
         image: "IMGS/Hamburguer sendo mostrado.jpg",
         category: "hamburguer"
@@ -257,7 +261,7 @@ var menuItemsData = [
     {
         id: 2,
         name: "Cheeseburger Bacon",
-        description: "Pão artesanal, hambúrguer 100g, queijo cheddar, bacon crocante, alface e molho da casa",
+        description: "Pão, hambúrguer 100g, 2 queijos, bacon crocante e molho da casa",
         price: "R$ 20,00",
         image: "IMGS/Hamburguer sendo mostrado.jpg",
         category: "hamburguer"
@@ -352,74 +356,117 @@ var menuItemsData = [
     }
 ];
 
+// Texto vindo do banco (nome, descrição) vira HTML: sempre escapado.
+function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+}
+
 // ===== Populate Menu (Bento Grid) =====
+// Ids esgotados agora (vem do /api/menu).
+window.itensEsgotados = [];
+
 function populateMenu() {
     var menuGrid = document.getElementById('menuGrid');
     if (!menuGrid) return;
 
     var html = '';
     menuItemsData.forEach(function(item) {
-        html += '<div class="bento-item" data-category="' + item.category + '">'
-            + '<img src="' + item.image + '" alt="' + item.name + '" class="bento-img" loading="lazy">'
+        var acabou = window.itensEsgotados.indexOf(item.id) !== -1;
+        html += '<div class="bento-item' + (acabou ? ' esgotado' : '') + '" data-category="' + escHtml(item.category) + '">'
+            + '<img src="' + escHtml(item.image) + '" alt="' + escHtml(item.name) + '" class="bento-img" loading="lazy">'
             + '<div class="bento-overlay">'
-            + '<span class="bento-tag">' + item.category + '</span>'
-            + '<h3>' + item.name + '</h3>'
-            + '<p class="bento-desc">' + item.description + '</p>'
+            + '<span class="bento-tag">' + escHtml(item.category) + '</span>'
+            + '<h3>' + escHtml(item.name) + '</h3>'
+            + '<p class="bento-desc">' + escHtml(item.description) + '</p>'
             + '<div class="bento-actions">'
-            + '<span class="bento-price">' + item.price + '</span>'
-            + '<button type="button" class="bento-add-btn" data-add="' + item.id + '" aria-label="Adicionar ' + item.name + ' ao carrinho">'
-            + '<i class="fas fa-plus"></i><span>Adicionar</span>'
+            + '<span class="bento-price">' + escHtml(item.price) + '</span>'
+            + '<button type="button" class="bento-add-btn" data-add="' + item.id + '" aria-label="Adicionar ' + escHtml(item.name) + ' ao carrinho"' + (acabou ? ' disabled' : '') + '>'
+            + '<i class="fas fa-plus"></i><span>' + (acabou ? 'Esgotado' : 'Adicionar') + '</span>'
             + '</button>'
             + '</div>'
             + '</div>'
             + '</div>';
     });
     menuGrid.innerHTML = html;
+    esconderCategoriasVazias();
+    aplicarFiltro(filtroAtivo(), false);
 }
 
-// ===== Itens esgotados =====
-// O cardápio já aparece pelo código; esta consulta só marca o que
-// acabou. Se falhar, o site segue normal e quem barra é o servidor,
+// Categoria inteira esgotada (ou sem item): esconde o filtro dela.
+function esconderCategoriasVazias() {
+    var lista = window.itensEsgotados;
+    document.querySelectorAll('.filter-pill[data-filter]').forEach(function(pill) {
+        var cat = pill.dataset.filter;
+        if (cat === 'all') return;
+        var daCategoria = menuItemsData.filter(function(i) { return i.category === cat; });
+        pill.hidden = daCategoria.every(function(i) { return lista.indexOf(i.id) !== -1; });
+    });
+}
+
+function filtroAtivo() {
+    var ativo = document.querySelector('.filter-pill.active:not([hidden])');
+    return ativo ? ativo.dataset.filter : 'all';
+}
+
+function aplicarFiltro(filter, animar) {
+    document.querySelectorAll('.bento-item').forEach(function(item) {
+        var cat = item.dataset.category;
+        if (filter === 'all' || cat === filter) {
+            item.style.display = '';
+            if (!animar) return;
+            item.style.opacity = '0';
+            item.style.transform = 'translateY(20px)';
+            setTimeout(function() {
+                item.style.transition = 'opacity 0.5s ease, transform 0.5s ease';
+                item.style.opacity = '1';
+                item.style.transform = 'translateY(0)';
+            }, 50);
+        } else {
+            item.style.display = 'none';
+        }
+    });
+}
+
+// ===== Cardápio do banco =====
+// Troca a lista embutida pela do banco (preço, item novo, esgotado).
+// Se falhar, o site segue com a embutida e quem barra é o servidor,
 // no create-order — a tela nunca é a única defesa.
-window.itensEsgotados = [];
+function formatarPreco(cents) {
+    return 'R$ ' + (cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 
-function marcarEsgotados() {
-    fetch('/api/menu-status', { cache: 'no-store' })
-        .then(function(r) { return r.json(); })
-        .then(function(d) {
-            var lista = (d && d.esgotados) || [];
-            window.itensEsgotados = lista;
-
-            document.querySelectorAll('.bento-item').forEach(function(card) {
-                var btn = card.querySelector('[data-add]');
-                if (!btn) return;
-                var id = parseInt(btn.getAttribute('data-add'), 10);
-                var acabou = lista.indexOf(id) !== -1;
-
-                card.classList.toggle('esgotado', acabou);
-                btn.disabled = acabou;
-                var rotulo = btn.querySelector('span');
-                if (rotulo) rotulo.textContent = acabou ? 'Esgotado' : 'Adicionar';
-            });
-
-            // Categoria inteira esgotada: esconde o filtro dela.
-            document.querySelectorAll('.filter-pill[data-filter]').forEach(function(pill) {
-                var cat = pill.dataset.filter;
-                if (cat === 'all') return;
-                var daCategoria = menuItemsData.filter(function(i) { return i.category === cat; });
-                var todosFora = daCategoria.length > 0 && daCategoria.every(function(i) {
-                    return lista.indexOf(i.id) !== -1;
-                });
-                pill.hidden = todosFora;
-            });
+function carregarCardapio() {
+    fetch('/api/menu', { cache: 'no-store' })
+        .then(function(r) {
+            if (!r.ok) throw new Error('menu ' + r.status);
+            return r.json();
         })
-        .catch(function() { /* sem rede: cardápio segue completo */ });
+        .then(function(d) {
+            if (!d || !Array.isArray(d.itens) || d.itens.length === 0) return;
+            menuItemsData = d.itens.map(function(i) {
+                return {
+                    id: i.id,
+                    name: i.name,
+                    description: i.description || '',
+                    price: formatarPreco(i.price_cents),
+                    image: i.image,
+                    category: i.category
+                };
+            });
+            window.itensEsgotados = d.itens.filter(function(i) { return i.sold_out; }).map(function(i) { return i.id; });
+            populateMenu();
+            // A sacola usa nome e preço do cardápio: atualiza também.
+            if (typeof window.hdcAtualizarCarrinho === 'function') window.hdcAtualizarCarrinho();
+        })
+        .catch(function() { /* sem rede: segue o cardápio embutido */ });
 }
 
 // ===== Initialize =====
 function init() {
     populateMenu();
-    marcarEsgotados();
+    carregarCardapio();
 
     // ── Menu Filters ──
     var filterButtons = document.querySelectorAll('.filter-pill');
@@ -427,27 +474,9 @@ function init() {
         btn.addEventListener('click', function() {
             filterButtons.forEach(function(b) { b.classList.remove('active'); });
             btn.classList.add('active');
-            var filter = btn.dataset.filter;
-
-            document.querySelectorAll('.bento-item').forEach(function(item) {
-                var cat = item.dataset.category;
-                if (filter === 'all' || cat === filter) {
-                    item.style.display = '';
-                    item.style.opacity = '0';
-                    item.style.transform = 'translateY(20px)';
-                    setTimeout(function() {
-                        item.style.transition = 'opacity 0.5s ease, transform 0.5s ease';
-                        item.style.opacity = '1';
-                        item.style.transform = 'translateY(0)';
-                    }, 50);
-                } else {
-                    item.style.display = 'none';
-                }
-            });
+            aplicarFiltro(btn.dataset.filter, true);
         });
     });
-
-
 }
 
 if (document.readyState === 'loading') {
@@ -569,6 +598,7 @@ function showNotification(message, type) {
 (function() {
     var CART_KEY = 'hdc_cart';
     var MAX_QTY = 50;
+    var NOTES_MAX = 300;
     var API_CREATE_ORDER = '/api/create-order';
 
     // ── Helpers de preço ──
@@ -700,9 +730,9 @@ function showNotification(message, type) {
                     if (!item) return;
                     var lineCents = priceToCents(item.price) * l.quantity;
                     html += '<div class="cart-item" data-id="' + item.id + '">'
-                        + '<img src="' + item.image + '" alt="' + item.name + '" class="cart-item-img" loading="lazy">'
+                        + '<img src="' + escHtml(item.image) + '" alt="' + escHtml(item.name) + '" class="cart-item-img" loading="lazy">'
                         + '<div class="cart-item-info">'
-                        + '<h4>' + item.name + '</h4>'
+                        + '<h4>' + escHtml(item.name) + '</h4>'
                         + '<span class="cart-item-price">' + centsToBRL(lineCents) + '</span>'
                         + '<div class="cart-qty">'
                         + '<button type="button" class="cart-qty-btn" data-action="dec" aria-label="Diminuir">&minus;</button>'
@@ -883,11 +913,15 @@ function showNotification(message, type) {
             if (phone.replace(/\D/g, '').length < 10) { showNotification('Informe um telefone válido com DDD.', 'error'); return; }
             if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showNotification('E-mail inválido.', 'error'); return; }
 
+            var notes = valueOf('co-notes');
+            if (notes.length > NOTES_MAX) { showNotification('A observação pode ter no máximo ' + NOTES_MAX + ' caracteres.', 'error'); return; }
+
             var customer = { name: name, phone: phone, email: email, fulfillment: fulfillment };
 
             var payload = {
                 items: cart.map(function(l) { return { id: l.id, quantity: l.quantity }; }),
-                customer: customer
+                customer: customer,
+                notes: notes
             };
 
             setLoading(true);
@@ -943,6 +977,20 @@ function showNotification(message, type) {
             }
         });
     }
+
+    // ── Contador da observação ──
+    var notesEl = document.getElementById('co-notes');
+    var notesCount = document.getElementById('co-notes-count');
+    if (notesEl && notesCount) {
+        notesEl.addEventListener('input', function() {
+            var n = notesEl.value.length;
+            notesCount.textContent = n + '/' + NOTES_MAX;
+            notesCount.classList.toggle('limite', n >= NOTES_MAX - 20);
+        });
+    }
+
+    // Quando o cardápio do banco chega, nome e preço podem mudar.
+    window.hdcAtualizarCarrinho = renderCart;
 
     // Render inicial
     renderCart();

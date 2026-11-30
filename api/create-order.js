@@ -2,23 +2,40 @@
 
 // ─────────────────────────────────────────────────────────────
 //  POST /api/create-order
-//  Recebe { items: [{id, quantity}], customer: {...} }.
+//  Recebe { items: [{id, quantity}], customer: {...}, notes }.
 //  - Recalcula o total no servidor (ignora qualquer preço do cliente).
+//  - Confere se cada item está à venda e se o estoque cobre o pedido.
 //  - Cria o pedido no Postgres com status "pending".
 //  - Gera o link do Checkout Integrado da InfinitePay (Pix ou cartão).
 //  - Devolve { order_id, checkout_url, total_formatted } para o front
 //    redirecionar o cliente.
 //
 //  A confirmação do pagamento NÃO acontece aqui: chega depois em
-//  api/infinitepay-webhook.js, que é quem marca o pedido como pago.
+//  api/infinitepay-webhook.js, que marca o pedido como pago e dá
+//  baixa no estoque.
 // ─────────────────────────────────────────────────────────────
 const { sql } = require('@vercel/postgres');
-const { getMenuItem } = require('./_menu');
-const { idsEsgotados } = require('./_availability');
+const { mapaDeProdutos, aVenda } = require('./_catalog');
 const { createPaymentLink } = require('./_infinitepay');
 
 const MAX_QTY_PER_ITEM = 50;
+const MAX_LINHAS = 100;
+const MAX_NOTES = 300;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Observação livre do cliente ("sem molho", "buscar às 19h"...).
+// Tira caracteres de controle e de direção de texto (mantém a
+// quebra de linha), junta espaços repetidos. Vazio vira null.
+function limparObservacao(raw) {
+    if (typeof raw !== 'string') return null;
+    const limpa = raw
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\u0000-\u0009\u000B-\u001F\u007F​-‏‪-‮⁦-⁩]/g, '')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    return limpa || null;
+}
 
 // A InfinitePay precisa de URLs absolutas para redirect e webhook.
 // PUBLIC_BASE_URL manda; sem ela, deduz do próprio request (a Vercel
@@ -53,60 +70,86 @@ module.exports = async (req, res) => {
         const name = String(customer.name || '').trim();
         const phone = String(customer.phone || '').trim();
         const email = String(customer.email || '').trim();
+        const notes = limparObservacao(body.notes);
         // Só existe consumo no local: 'dinein' (comer no local) ou 'pickup' (retirar).
         // Não há entrega, então nenhum endereço é coletado.
         const fulfillment = customer.fulfillment === 'pickup' ? 'pickup' : 'dinein';
 
-        if (name.length < 2) {
+        if (name.length < 2 || name.length > 80) {
             return res.status(400).json({ error: 'Informe seu nome.' });
         }
-        if (phone.replace(/\D/g, '').length < 10) {
+        const phoneDigits = phone.replace(/\D/g, '');
+        if (phoneDigits.length < 10 || phoneDigits.length > 13 || phone.length > 30) {
             return res.status(400).json({ error: 'Informe um telefone válido com DDD.' });
         }
-        if (email && !EMAIL_RE.test(email)) {
+        if (email && (email.length > 120 || !EMAIL_RE.test(email))) {
             return res.status(400).json({ error: 'E-mail inválido.' });
         }
+        if (notes && notes.length > MAX_NOTES) {
+            return res.status(400).json({ error: 'A observação pode ter no máximo ' + MAX_NOTES + ' caracteres.' });
+        }
+        if (rawItems.length > MAX_LINHAS) {
+            return res.status(400).json({ error: 'Carrinho grande demais.' });
+        }
 
-        // ── Recalcula o total no servidor (nunca confia no preço do cliente) ──
-        const storedItems = [];
-        let totalCents = 0;
-
+        // ── Junta linhas repetidas do mesmo item ──
+        // O estoque é conferido pela soma, não linha a linha.
+        const quantidades = new Map();
         for (const raw of rawItems) {
-            const id = parseInt(raw && raw.id, 10);
-            const quantity = parseInt(raw && raw.quantity, 10);
-            const menuItem = getMenuItem(id);
-
-            if (!menuItem) {
+            const id = Number(raw && raw.id);
+            const quantity = Number(raw && raw.quantity);
+            if (!Number.isInteger(id) || id < 1) {
                 return res.status(400).json({ error: 'Item inválido no carrinho.' });
             }
             if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QTY_PER_ITEM) {
                 return res.status(400).json({ error: 'Quantidade inválida.' });
             }
-
-            totalCents += menuItem.priceCents * quantity;
-            storedItems.push({
-                id: id,
-                name: menuItem.name,
-                quantity: quantity,
-                unit_price_cents: menuItem.priceCents
-            });
+            quantidades.set(id, (quantidades.get(id) || 0) + quantity);
         }
 
-        if (storedItems.length === 0) {
+        if (quantidades.size === 0) {
             return res.status(400).json({ error: 'Seu carrinho está vazio.' });
         }
 
-        // ── Algum item acabou? ──
-        // Checagem no servidor: a página do cliente pode estar
-        // aberta desde antes de o item ser esgotado no painel.
-        const esgotados = await idsEsgotados();
-        const acabaram = storedItems.filter(function (it) { return esgotados.has(it.id); });
+        // ── Preço, disponibilidade e estoque: sempre do banco, agora ──
+        // A página do cliente pode estar aberta desde antes de o item
+        // acabar ou mudar de preço.
+        const produtos = await mapaDeProdutos();
+        const storedItems = [];
+        const acabaram = [];
+        const faltam = [];
+        let totalCents = 0;
+
+        for (const [id, quantity] of quantidades) {
+            const p = produtos.get(id);
+            if (!p || !p.active) {
+                return res.status(400).json({ error: 'Item inválido no carrinho.' });
+            }
+            if (quantity > MAX_QTY_PER_ITEM) {
+                return res.status(400).json({ error: 'Quantidade inválida.' });
+            }
+            if (!aVenda(p)) {
+                acabaram.push(p.name);
+                continue;
+            }
+            if (p.stock != null && quantity > p.stock) {
+                faltam.push(p.name + ' (resta' + (p.stock === 1 ? '' : 'm') + ' ' + p.stock + ')');
+                continue;
+            }
+
+            totalCents += p.price_cents * quantity;
+            storedItems.push({ id: id, name: p.name, quantity: quantity, unit_price_cents: p.price_cents });
+        }
 
         if (acabaram.length > 0) {
-            const nomes = acabaram.map(function (it) { return it.name; }).join(', ');
             return res.status(409).json({
-                error: (acabaram.length === 1 ? 'Acabou: ' : 'Acabaram: ') + nomes +
+                error: (acabaram.length === 1 ? 'Acabou: ' : 'Acabaram: ') + acabaram.join(', ') +
                     '. Remova da sacola para continuar.'
+            });
+        }
+        if (faltam.length > 0) {
+            return res.status(409).json({
+                error: 'Não temos essa quantidade: ' + faltam.join(', ') + '. Diminua na sacola para continuar.'
             });
         }
 
@@ -114,8 +157,8 @@ module.exports = async (req, res) => {
         const itemsJson = JSON.stringify(storedItems);
 
         const inserted = await sql`
-            INSERT INTO orders (items, customer_name, customer_phone, customer_email, fulfillment, total_cents, status)
-            VALUES (${itemsJson}::jsonb, ${name}, ${phone}, ${email || null}, ${fulfillment}, ${totalCents}, 'pending')
+            INSERT INTO orders (items, customer_name, customer_phone, customer_email, fulfillment, total_cents, status, notes)
+            VALUES (${itemsJson}::jsonb, ${name}, ${phone}, ${email || null}, ${fulfillment}, ${totalCents}, 'pending', ${notes})
             RETURNING id
         `;
         const orderId = inserted.rows[0].id;

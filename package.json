@@ -11,5 +11,8 @@
     },
     "devDependencies": {
         "pg": "^8.23.0"
+    },
+    "scripts": {
+        "test": "node --test --test-concurrency=1 \"tests/*.test.js\""
     }
 }

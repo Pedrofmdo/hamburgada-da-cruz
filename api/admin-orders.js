@@ -160,7 +160,9 @@ module.exports = async (req, res) => {
             status: status,
             ordem: ordem,
             edicoes: edicoes.edicoes,
-            edicao_atual: edicoes.atual
+            edicao_atual: edicoes.atual,
+            sugestao: edicoes.sugestao,
+            intervalo_minimo_dias: edicoes.intervalo_minimo_dias
         });
     } catch (err) {
         console.error('Erro em admin-orders:', err);

@@ -342,6 +342,12 @@ site continua normal).
   horario de Brasilia. Depois que o dia passa, o painel pede a data da
   proxima; ate la, os pedidos novos ficam em "Proxima Hamburgada (data a
   definir)". Mudar ou desmarcar a data nunca mexe nos pedidos.
+  A PRIMEIRA Hamburgada cadastrada conta desde "contar pedidos a partir de"
+  (`events.count_from`, migracao 007); vazio = dia seguinte ao ultimo sabado
+  do mes anterior. Antes de salvar, o painel mostra uma previa (quantos
+  pedidos entram) e avisos; data ja passada, a mais de 60 dias, a menos de 15
+  dias da vizinha ou que tira pedidos da edicao so e gravada com confirmacao
+  (o servidor exige `confirmar: true`).
 - Filtros: busca, Pix/cartao, consumir/retirar e cancelados; a Cozinha mostra
   o mais antigo primeiro.
 - **Ordem do cardapio**: o site agrupa sempre por categoria (Hamburgueres →
@@ -362,7 +368,9 @@ Rode no Neon **antes** do deploy:
 [`migrations/005_datas_hamburgada.sql`](migrations/005_datas_hamburgada.sql)
 (sem ela o painel funciona, mas nao deixa marcar data) e
 [`migrations/006_fotos_produtos.sql`](migrations/006_fotos_produtos.sql)
-(sem ela o resto funciona, mas o envio de foto da erro).
+(sem ela o resto funciona, mas o envio de foto da erro) e
+[`migrations/007_inicio_contagem.sql`](migrations/007_inicio_contagem.sql)
+(sem ela o painel funciona, mas nao deixa escolher "contar pedidos a partir de").
 
 ### Testes
 
@@ -411,6 +419,7 @@ O banco de teste e **apagado e recriado**; o teste so aceita `localhost`.
 | [`api/admin-upload-image.js`](api/admin-upload-image.js) | Recebe a foto enviada pelo painel |
 | [`api/product-image.js`](api/product-image.js) | Publico: serve a foto enviada (cache longo) |
 | [`migrations/006_fotos_produtos.sql`](migrations/006_fotos_produtos.sql) | Tabela `product_images` |
+| [`migrations/007_inicio_contagem.sql`](migrations/007_inicio_contagem.sql) | `events.count_from` (inicio da 1a Hamburgada) |
 | [`api/menu.js`](api/menu.js) | Publico: cardapio do site, sem expor estoque |
 | [`api/menu-status.js`](api/menu-status.js) | Publico: o que esta esgotado (paginas antigas em cache) |
 | [`api/admin-products.js`](api/admin-products.js) | Aba Estoque do painel |

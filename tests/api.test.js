@@ -102,7 +102,7 @@ async function recriarBanco() {
     await q('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
     const arquivos = ['schema.sql', 'migrations/001_infinitepay.sql', 'migrations/002_preparo.sql',
         'migrations/003_disponibilidade.sql', 'migrations/004_estoque_observacoes.sql',
-        'migrations/005_datas_hamburgada.sql', 'migrations/006_fotos_produtos.sql'];
+        'migrations/005_datas_hamburgada.sql', 'migrations/006_fotos_produtos.sql', 'migrations/007_inicio_contagem.sql'];
     for (const f of arquivos) {
         await q(fs.readFileSync(path.join(ROOT, f), 'utf8'));
     }
@@ -499,77 +499,115 @@ test('filtros de pedido: busca, cancelados, pagamento, local e ordem', async fun
 
 // ══════════════════ Datas da Hamburgada ══════════════════
 
-async function marcar(data) {
-    return chamar('admin-events', { admin: true, body: { action: 'create', data: data } });
-}
+const { textoDeDia, diaEmBrasilia, maisDias } = require(path.join(ROOT, 'api', '_eventos.js'));
+const HOJE = diaEmBrasilia(new Date());
+function daqui(n) { return textoDeDia(maisDias(HOJE, n)); }
 
-test('datas: validação, ordem e duplicidade', async function () {
+function eventos(body) {
+    return chamar('admin-events', { admin: true, body: body });
+}
+function codigos(r) { return (r.body.avisos || []).map(function (a) { return a.codigo; }).sort(); }
+
+test('datas: validação de formato, ordem e ação', async function () {
     await q('DELETE FROM events');
     for (const ruim of ['2026-02-30', '28/12/2026', "2026-12-28'; DROP TABLE events; --", '', '1999-01-01']) {
-        const r = await marcar(ruim);
+        const r = await eventos({ action: 'create', data: ruim, confirmar: true });
         assert.equal(r.status, 400, String(ruim));
     }
-    const ok = await marcar('2040-11-24');
-    assert.equal(ok.status, 200);
-    const antes = await marcar('2040-11-20');
-    assert.equal(antes.status, 400, 'nova data precisa ser depois da última');
-    const igual = await marcar('2040-11-24');
-    assert.equal(igual.status, 400);
-    const acao = await chamar('admin-events', { admin: true, body: { action: 'truncate' } });
-    assert.equal(acao.status, 400);
+    assert.equal((await eventos({ action: 'create', data: daqui(20) })).status, 200);
+    assert.equal((await eventos({ action: 'create', data: daqui(10), confirmar: true })).status, 400, 'antes da última');
+    assert.equal((await eventos({ action: 'create', data: daqui(20), confirmar: true })).status, 400, 'mesma data');
+    assert.equal((await eventos({ action: 'truncate' })).status, 400);
 });
 
-test('marcar, adiar e desmarcar mudam a contagem sem mexer nos pedidos', async function () {
+test('primeira Hamburgada conta os pedidos da semana, não só os do dia em que foi marcada', async function () {
     await q('DELETE FROM events');
     await q('DELETE FROM orders');
-    // Edição passada (já cadastrada há tempo) e pedidos em volta dela.
-    await q("INSERT INTO events (event_date, created_at) VALUES ('2026-10-31', '2026-10-01T12:00:00Z')");
-    const antes = await novoPedido([{ id: 1, quantity: 1 }]);
-    const depois = await novoPedido([{ id: 1, quantity: 1 }]);
-    const muitoDepois = await novoPedido([{ id: 1, quantity: 1 }]);
-    await q("UPDATE orders SET created_at = '2026-10-30T19:00:00-03:00' WHERE id = $1", [antes.body.order_id]);
-    await q("UPDATE orders SET created_at = '2026-11-03T10:00:00-03:00' WHERE id = $1", [depois.body.order_id]);
-    await q("UPDATE orders SET created_at = '2026-12-02T10:00:00-03:00' WHERE id = $1", [muitoDepois.body.order_id]);
+    // 8 pedidos nos últimos 7 dias (o caso do print).
+    for (let i = 0; i < 8; i++) {
+        const p = await novoPedido([{ id: 1, quantity: 1 }]);
+        await q("UPDATE orders SET created_at = now() - ($2 || ' days')::interval WHERE id = $1", [p.body.order_id, String(i % 7)]);
+    }
+    // Contando desde 8 dias atrás, a prévia mostra os 8.
+    const previa = await eventos({ action: 'preview', data: daqui(3), inicio: daqui(-8) });
+    assert.equal(previa.status, 200);
+    assert.equal(previa.body.resumo.pedidos, 8);
+    assert.equal(previa.body.resumo.primeira, true);
 
-    const ids = function (r) { return r.body.orders.map(function (o) { return o.id; }).sort(); };
-    const ver = function (periodo) {
-        return chamar('admin-orders', { admin: true, query: { periodo: periodo, status: 'all' } });
-    };
+    // Sem informar o início, usa o padrão; o que ficar de fora vira aviso.
+    const padrao = await eventos({ action: 'preview', data: daqui(3) });
+    const fora = 8 - padrao.body.resumo.pedidos;
+    assert.equal(codigos(padrao).includes('pedidos_antes'), fora > 0, 'avisa quando sobra pedido antes do início');
 
-    // Sem próxima marcada: pedidos depois do evento ficam em "data a definir".
-    let r = await ver('');
-    assert.equal(r.body.edicao_atual, 'proxima');
-    assert.deepEqual(ids(r), [depois.body.order_id, muitoDepois.body.order_id].sort());
-    const outubro = r.body.edicoes.find(function (e) { return e.data === '2026-10-31'; });
-    r = await ver('ed:' + outubro.chave);
-    assert.deepEqual(ids(r), [antes.body.order_id]);
+    const r = await eventos({ action: 'create', data: daqui(3), inicio: daqui(-8) });
+    assert.equal(r.status, 200, 'data a 3 dias, sem anterior: nada a confirmar');
+    const lista = await chamar('admin-orders', { admin: true, query: { status: 'all' } });
+    assert.equal(lista.body.orders.length, 8, 'os 8 pedidos estão na Hamburgada atual');
+});
 
-    // Marca a próxima para 28/11/2040 (futuro): vira a atual e herda os pedidos.
-    const m = await marcar('2040-11-24');
-    assert.equal(m.body.atual, String(m.body.id));
-    r = await ver('');
-    assert.deepEqual(ids(r), [depois.body.order_id, muitoDepois.body.order_id].sort());
+test('avisos exigem confirmação: colada na anterior, longe demais, já passou', async function () {
+    await q('DELETE FROM events');
+    await eventos({ action: 'create', data: daqui(-3), confirmar: true });
 
-    // Adiar (mudar a data) não pode passar da anterior.
-    const ruim = await chamar('admin-events', { admin: true, body: { action: 'update', id: m.body.id, data: '2026-10-30' } });
-    assert.equal(ruim.status, 400);
-    // Mudar para 01/12/2026 tira o pedido de 02/12 da edição (vai para "data a definir").
-    const adia = await chamar('admin-events', { admin: true, body: { action: 'update', id: m.body.id, data: '2026-12-01' } });
-    assert.equal(adia.status, 200);
-    r = await ver('ed:' + m.body.id);
-    assert.deepEqual(ids(r), [depois.body.order_id]);
+    let r = await eventos({ action: 'create', data: daqui(4) }); // 7 dias depois da anterior
+    assert.equal(r.status, 409);
+    assert.equal(r.body.precisa_confirmar, true);
+    assert.ok(codigos(r).includes('perto_da_anterior'));
+    assert.ok(typeof r.body.resumo.pedidos === 'number');
 
-    // Só a última pode ser desmarcada; desmarcar não apaga pedido.
-    const naoUltima = await chamar('admin-events', { admin: true, body: { action: 'delete', id: Number(outubro.chave) } });
-    assert.equal(naoUltima.status, 409);
-    const desm = await chamar('admin-events', { admin: true, body: { action: 'delete', id: m.body.id } });
-    assert.equal(desm.status, 200);
+    r = await eventos({ action: 'create', data: daqui(90) });
+    assert.equal(r.status, 409);
+    assert.ok(codigos(r).includes('longe'));
+
+    r = await eventos({ action: 'preview', data: daqui(-1) });
+    assert.ok(codigos(r).includes('ja_passou'));
+
+    // Data normal (a 25 dias da anterior): passa direto.
+    r = await eventos({ action: 'create', data: daqui(22) });
+    assert.equal(r.status, 200);
+});
+
+test('"contar a partir de" só na primeira e com limites', async function () {
+    await q('DELETE FROM events');
+    assert.equal((await eventos({ action: 'create', data: daqui(5), inicio: daqui(6) })).status, 400, 'início depois da data');
+    assert.equal((await eventos({ action: 'create', data: daqui(5), inicio: daqui(-200) })).status, 400, 'início longe demais');
+    const ok = await eventos({ action: 'create', data: daqui(5), inicio: daqui(-10) });
+    assert.equal(ok.status, 200);
+    const seg = await eventos({ action: 'create', data: daqui(40), inicio: daqui(10), confirmar: true });
+    assert.equal(seg.status, 400, 'segunda Hamburgada não tem início próprio');
+    // Mudar o início da primeira pelo update.
+    const up = await eventos({ action: 'update', id: ok.body.id, data: daqui(5), inicio: daqui(-20) });
+    assert.equal(up.status, 200);
+    const ed = up.body.edicoes.find(function (e) { return e.id === ok.body.id; });
+    assert.equal(ed.inicio_dia, daqui(-20));
+});
+
+test('adiantar a data avisa quantos pedidos saem; adiar e desmarcar não apagam pedido', async function () {
+    await q('DELETE FROM events');
+    await q('DELETE FROM orders');
+    const m = await eventos({ action: 'create', data: daqui(10), inicio: daqui(-5) });
+    const p = await novoPedido([{ id: 1, quantity: 1 }]);
+    await q("UPDATE orders SET created_at = now() + interval '2 days' WHERE id = $1", [p.body.order_id]);
+
+    // Adiantar para amanhã tira o pedido de daqui a 2 dias.
+    let r = await eventos({ action: 'update', id: m.body.id, data: daqui(1) });
+    assert.equal(r.status, 409);
+    assert.ok(codigos(r).includes('pedidos_saem'));
+    r = await eventos({ action: 'update', id: m.body.id, data: daqui(1), confirmar: true });
+    assert.equal(r.status, 200);
+
+    // Adiar (para depois) não tira ninguém: passa direto.
+    r = await eventos({ action: 'update', id: m.body.id, data: daqui(12) });
+    assert.equal(r.status, 200);
+
+    const naoUltima = await eventos({ action: 'create', data: daqui(40), confirmar: true });
+    assert.equal((await eventos({ action: 'delete', id: m.body.id })).status, 409, 'só a última pode ser desmarcada');
+    assert.equal((await eventos({ action: 'delete', id: naoUltima.body.id })).status, 200);
     const total = await q('SELECT count(*)::int AS n FROM orders');
-    assert.equal(total.rows[0].n, 3);
+    assert.equal(total.rows[0].n, 1);
 
-    // O estoque mostra "vendidos" da edição atual.
     const est = await chamar('admin-products', { admin: true });
-    assert.equal(est.body.edicao.chave, 'proxima');
+    assert.equal(est.body.edicao.chave, String(m.body.id), 'estoque conta vendidos da Hamburgada atual');
 });
 
 // ══════════════════ Fotos enviadas ══════════════════

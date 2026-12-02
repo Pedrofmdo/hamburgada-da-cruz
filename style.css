@@ -3158,3 +3158,25 @@ a {
     font-variant-numeric: tabular-nums;
 }
 .notes-count.limite { color: var(--gold); }
+
+/* ===== Seções do cardápio (Hambúrgueres, Acompanhamentos, Cookies) ===== */
+.menu-cat-title {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 18px 0 -4px;
+    font-family: var(--font-display);
+    font-size: 1.35rem;
+    font-weight: 700;
+    color: var(--gold);
+    letter-spacing: 0.03em;
+}
+.menu-cat-title:first-child { margin-top: 0; }
+.menu-cat-title::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(90deg, var(--border-glow, rgba(212, 175, 55, 0.35)), transparent);
+}
+.menu-cat-title i { font-size: 1.05rem; }

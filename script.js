@@ -367,12 +367,43 @@ function escHtml(s) {
 // Ids esgotados agora (vem do /api/menu).
 window.itensEsgotados = [];
 
+// Ordem e nome das seções do cardápio. Produto novo cai sempre na
+// seção da categoria dele, nunca no fim da lista.
+var CATEGORIAS_MENU = [
+    { key: 'hamburguer', titulo: 'Hambúrgueres', icone: 'fa-burger' },
+    { key: 'acompanhamento', titulo: 'Acompanhamentos e bebidas', icone: 'fa-glass-water' },
+    { key: 'cookie', titulo: 'Cookies', icone: 'fa-cookie-bite' }
+];
+
+function posicaoDaCategoria(cat) {
+    for (var i = 0; i < CATEGORIAS_MENU.length; i++) {
+        if (CATEGORIAS_MENU[i].key === cat) return i;
+    }
+    return CATEGORIAS_MENU.length;
+}
+
 function populateMenu() {
     var menuGrid = document.getElementById('menuGrid');
     if (!menuGrid) return;
 
+    // Agrupa por categoria mantendo a ordem definida no painel.
+    var ordenados = menuItemsData.map(function(item, i) { return { item: item, i: i }; })
+        .sort(function(a, b) {
+            return (posicaoDaCategoria(a.item.category) - posicaoDaCategoria(b.item.category)) || (a.i - b.i);
+        })
+        .map(function(x) { return x.item; });
+
     var html = '';
-    menuItemsData.forEach(function(item) {
+    var categoriaAtual = null;
+    ordenados.forEach(function(item) {
+        if (item.category !== categoriaAtual) {
+            categoriaAtual = item.category;
+            var info = CATEGORIAS_MENU[posicaoDaCategoria(item.category)];
+            if (info) {
+                html += '<h3 class="menu-cat-title" data-category="' + escHtml(info.key) + '">'
+                    + '<i class="fas ' + info.icone + '" aria-hidden="true"></i> ' + escHtml(info.titulo) + '</h3>';
+            }
+        }
         var acabou = window.itensEsgotados.indexOf(item.id) !== -1;
         html += '<div class="bento-item' + (acabou ? ' esgotado' : '') + '" data-category="' + escHtml(item.category) + '">'
             + '<img src="' + escHtml(item.image) + '" alt="' + escHtml(item.name) + '" class="bento-img" loading="lazy">'
@@ -411,6 +442,11 @@ function filtroAtivo() {
 }
 
 function aplicarFiltro(filter, animar) {
+    // Títulos das seções só no "Todos": com um filtro, o próprio
+    // botão já diz qual categoria está na tela.
+    document.querySelectorAll('.menu-cat-title').forEach(function(t) {
+        t.style.display = filter === 'all' ? '' : 'none';
+    });
     document.querySelectorAll('.bento-item').forEach(function(item) {
         var cat = item.dataset.category;
         if (filter === 'all' || cat === filter) {

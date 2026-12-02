@@ -89,10 +89,11 @@ async function chamar(nome, opts) {
         statusCode: 200, headers: {}, corpo: undefined,
         setHeader: function (k, v) { this.headers[k.toLowerCase()] = v; },
         status: function (c) { this.statusCode = c; return this; },
-        json: function (o) { this.corpo = o; return this; }
+        json: function (o) { this.corpo = o; return this; },
+        end: function (b) { this.bruto = b; return this; }
     };
     await handler(nome)(req, res);
-    return { status: res.statusCode, body: res.corpo, headers: res.headers };
+    return { status: res.statusCode, body: res.corpo, headers: res.headers, bruto: res.bruto };
 }
 
 const q = function (text, params) { return pool.query(text, params); };
@@ -101,7 +102,7 @@ async function recriarBanco() {
     await q('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
     const arquivos = ['schema.sql', 'migrations/001_infinitepay.sql', 'migrations/002_preparo.sql',
         'migrations/003_disponibilidade.sql', 'migrations/004_estoque_observacoes.sql',
-        'migrations/005_datas_hamburgada.sql'];
+        'migrations/005_datas_hamburgada.sql', 'migrations/006_fotos_produtos.sql'];
     for (const f of arquivos) {
         await q(fs.readFileSync(path.join(ROOT, f), 'utf8'));
     }
@@ -329,7 +330,9 @@ test('rotas do painel exigem a senha certa', async function () {
         ['admin-update-order', 'POST', { id: '00000000-0000-0000-0000-000000000000', prep_status: 'delivered' }],
         ['admin-cancel-order', 'POST', { todos_antigos: true }],
         ['admin-events', 'GET', undefined],
-        ['admin-events', 'POST', { action: 'create', data: '2030-01-01' }]
+        ['admin-events', 'POST', { action: 'create', data: '2030-01-01' }],
+        ['admin-upload-image', 'POST', { data: 'data:image/jpeg;base64,/9j/4AAQ' }],
+        ['admin-products', 'POST', { action: 'move', id: 2, direction: 'up' }]
     ];
     for (const [nome, metodo, body] of rotas) {
         const sem = await chamar(nome, { method: metodo, body: body });
@@ -567,4 +570,126 @@ test('marcar, adiar e desmarcar mudam a contagem sem mexer nos pedidos', async f
     // O estoque mostra "vendidos" da edição atual.
     const est = await chamar('admin-products', { admin: true });
     assert.equal(est.body.edicao.chave, 'proxima');
+});
+
+// ══════════════════ Fotos enviadas ══════════════════
+
+const JPEG = Buffer.concat([Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]), Buffer.alloc(200, 7), Buffer.from([0xFF, 0xD9])]);
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), Buffer.alloc(100, 1)]);
+
+async function enviarFoto(data) {
+    return chamar('admin-upload-image', { admin: true, body: { data: data } });
+}
+
+test('envio de foto: aceita JPEG/PNG e serve com cache e nosniff', async function () {
+    const r = await enviarFoto('data:image/jpeg;base64,' + JPEG.toString('base64'));
+    assert.equal(r.status, 200);
+    assert.match(r.body.image, /^api\/product-image\?id=\d+$/);
+
+    const img = await chamar('product-image', { query: { id: String(r.body.id) } });
+    assert.equal(img.status, 200);
+    assert.equal(img.headers['content-type'], 'image/jpeg');
+    assert.equal(img.headers['x-content-type-options'], 'nosniff');
+    assert.match(img.headers['cache-control'], /immutable/);
+    assert.ok(Buffer.from(img.bruto).equals(JPEG), 'devolve os mesmos bytes');
+
+    // Tipo vem dos bytes, não do que o navegador declarou.
+    const png = await enviarFoto('data:image/jpeg;base64,' + PNG.toString('base64'));
+    assert.equal(png.status, 200);
+    const servido = await chamar('product-image', { query: { id: String(png.body.id) } });
+    assert.equal(servido.headers['content-type'], 'image/png');
+});
+
+test('envio de foto: recusa SVG, HTML, lixo e arquivo grande', async function () {
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>');
+    const html = Buffer.from('<html><script>alert(1)</script></html>');
+    const casos = [
+        ['data:image/svg+xml;base64,' + svg.toString('base64'), 'SVG'],
+        ['data:image/jpeg;base64,' + html.toString('base64'), 'HTML disfarçado de JPEG'],
+        ['isso não é base64 !!!', 'texto qualquer'],
+        ['', 'vazio'],
+        [12345, 'número'],
+        ['data:image/jpeg;base64,' + Buffer.concat([JPEG, Buffer.alloc(1600000)]).toString('base64'), 'maior que 1,5 MB']
+    ];
+    for (const [data, nome] of casos) {
+        const r = await enviarFoto(data);
+        assert.equal(r.status, 400, nome);
+    }
+    const inexistente = await chamar('product-image', { query: { id: '999999' } });
+    assert.equal(inexistente.status, 404);
+    const idRuim = await chamar('product-image', { query: { id: "1' OR 1=1" } });
+    assert.equal(idRuim.status, 400);
+});
+
+test('produto com foto enviada; foto inexistente ou caminho forjado é recusado', async function () {
+    const foto = await enviarFoto(JPEG.toString('base64'));
+    const base = { action: 'create', name: 'Burger com foto', category: 'hamburguer', price_cents: 2300 };
+    const ok = await chamar('admin-products', { admin: true, body: Object.assign({}, base, { image: foto.body.image }) });
+    assert.equal(ok.status, 200);
+    const menu = await chamar('menu');
+    assert.equal(menu.body.itens.find(function (i) { return i.id === ok.body.produto.id; }).image, foto.body.image);
+
+    for (const ruim of ['api/product-image?id=999999', 'api/product-image?id=1&x=<script>', '/api/product-image?id=1', 'api/admin-orders']) {
+        const r = await chamar('admin-products', { admin: true, body: Object.assign({}, base, { image: ruim }) });
+        assert.equal(r.status, 400, ruim);
+    }
+});
+
+// ══════════════════ Ordem do cardápio ══════════════════
+
+function nomesDaCategoria(itens, cat) {
+    return itens.filter(function (i) { return i.category === cat; }).map(function (i) { return i.name; });
+}
+
+test('cardápio sai agrupado por categoria; produto novo vai para o fim da SUA categoria', async function () {
+    await q('UPDATE products SET active = false WHERE id > 13');
+    const novo = await chamar('admin-products', { admin: true, body: { action: 'create', name: 'Hambúrguer Secreto', category: 'hamburguer', price_cents: 2500 } });
+    const menu = await chamar('menu');
+    const cats = menu.body.itens.map(function (i) { return i.category; });
+    const ordemCats = cats.filter(function (c, i) { return cats.indexOf(c) === i; });
+    assert.deepEqual(ordemCats, ['hamburguer', 'acompanhamento', 'cookie'], 'nada de categoria intercalada');
+    const burgers = nomesDaCategoria(menu.body.itens, 'hamburguer');
+    assert.equal(burgers[burgers.length - 1], 'Hambúrguer Secreto');
+    assert.ok(novo.body.produto.id > 13);
+});
+
+test('setas sobem e descem só dentro da categoria e param nas pontas', async function () {
+    await q('UPDATE products SET active = false WHERE id > 13');
+    const mover = function (id, direction) {
+        return chamar('admin-products', { admin: true, body: { action: 'move', id: id, direction: direction } });
+    };
+    const burgers = async function () { return nomesDaCategoria((await chamar('menu')).body.itens, 'hamburguer'); };
+
+    assert.deepEqual(await burgers(), ['Cheeseburger', 'Cheeseburger Bacon']);
+    let r = await mover(2, 'up');
+    assert.equal(r.status, 200);
+    assert.deepEqual(await burgers(), ['Cheeseburger Bacon', 'Cheeseburger']);
+    r = await mover(2, 'up'); // já é o primeiro
+    assert.equal(r.status, 200);
+    assert.deepEqual(await burgers(), ['Cheeseburger Bacon', 'Cheeseburger']);
+    await mover(2, 'down');
+    assert.deepEqual(await burgers(), ['Cheeseburger', 'Cheeseburger Bacon']);
+
+    // O primeiro cookie não "sobe" para dentro dos acompanhamentos.
+    const antes = nomesDaCategoria((await chamar('menu')).body.itens, 'acompanhamento');
+    await mover(9, 'up');
+    assert.deepEqual(nomesDaCategoria((await chamar('menu')).body.itens, 'acompanhamento'), antes);
+
+    assert.equal((await mover(1, 'sideways')).status, 400);
+    assert.equal((await mover(999999, 'up')).status, 404);
+});
+
+test('mudar a categoria leva o produto para o fim da nova categoria', async function () {
+    await q('UPDATE products SET active = false WHERE id > 13');
+    const r = await chamar('admin-products', {
+        admin: true,
+        body: { action: 'update', id: 4, name: 'Batata', category: 'hamburguer', price_cents: 800, description: 'teste' }
+    });
+    assert.equal(r.status, 200);
+    const burgers = nomesDaCategoria((await chamar('menu')).body.itens, 'hamburguer');
+    assert.equal(burgers[burgers.length - 1], 'Batata');
+    await chamar('admin-products', {
+        admin: true,
+        body: { action: 'update', id: 4, name: 'Batata', category: 'acompanhamento', price_cents: 800, description: 'Porção de batata frita crocante' }
+    });
 });

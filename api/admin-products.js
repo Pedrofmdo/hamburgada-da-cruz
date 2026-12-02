@@ -12,18 +12,24 @@
 //     add_stock     { id, amount }       soma (ou subtrai) de forma atômica
 //     set_available { id, available }    "Marcar esgotado" / "Voltar a vender"
 //     set_active    { id, active }       tira do / volta ao cardápio
+//     move          { id, direction }    'up' | 'down' dentro da categoria
+//
+//  image: uma das fotos do site (IMGS/...) ou uma enviada pelo painel
+//  (api/product-image?id=N, ver admin-upload-image.js).
 //
 //  Protegido pela senha do painel. Produto nunca é apagado: pedidos
 //  antigos apontam para ele. "Tirar do cardápio" só o esconde.
 // ─────────────────────────────────────────────────────────────
 const { sql } = require('@vercel/postgres');
 const { checkAdminAuth } = require('./_auth');
-const { CATEGORIAS, IMAGENS, IMAGEM_PADRAO, listarProdutos, aVenda } = require('./_catalog');
+const { CATEGORIAS, IMAGENS, IMAGEM_PADRAO, listarProdutos, aVenda, fotoValida } = require('./_catalog');
 const { carregarEdicoes } = require('./_eventos');
 
 const MAX_ESTOQUE = 100000;
 
-class Invalido extends Error {}
+class Invalido extends Error {
+    constructor(msg, status) { super(msg); this.status = status || 400; }
+}
 
 function texto(valor, campo, min, max) {
     const t = String(valor == null ? '' : valor)
@@ -48,9 +54,9 @@ function categoria(valor) {
     return valor;
 }
 
-function imagem(valor, cat) {
+async function imagem(valor, cat) {
     if (valor == null || valor === '') return IMAGEM_PADRAO[cat];
-    if (IMAGENS.indexOf(valor) === -1) throw new Invalido('Foto inválida.');
+    if (typeof valor !== 'string' || !(await fotoValida(valor))) throw new Invalido('Foto inválida.');
     return valor;
 }
 
@@ -101,14 +107,14 @@ async function executar(body) {
             description: texto(body.description, 'Descrição', 0, 200),
             category: cat,
             price: preco(body.price_cents),
-            image: imagem(body.image, cat),
+            image: await imagem(body.image, cat),
             stock: estoque(body.stock)
         };
-        // Vai para o fim da sua categoria no cardápio.
+        // Vai para o fim da SUA categoria (não do cardápio inteiro).
         const r = await sql`
             INSERT INTO products (name, description, category, price_cents, image, stock, sort_order)
             VALUES (${p.name}, ${p.description}, ${p.category}, ${p.price}, ${p.image}, ${p.stock},
-                    (SELECT COALESCE(max(sort_order), 0) + 10 FROM products))
+                    (SELECT COALESCE(max(sort_order), 0) + 10 FROM products WHERE category = ${p.category}))
             RETURNING id, name, stock, available, active
         `;
         console.log('Produto criado:', r.rows[0].id, p.name);
@@ -125,15 +131,61 @@ async function executar(body) {
             description: texto(body.description, 'Descrição', 0, 200),
             category: cat,
             price: preco(body.price_cents),
-            image: imagem(body.image, cat)
+            image: await imagem(body.image, cat)
         };
+        // Mudou de categoria? Vai para o fim da nova.
+        // (No SET, `category` ainda é o valor antigo.)
         r = await sql`
             UPDATE products
-            SET name = ${p.name}, description = ${p.description}, category = ${p.category},
+            SET name = ${p.name}, description = ${p.description},
+                sort_order = CASE WHEN category = ${p.category} THEN sort_order
+                                  ELSE (SELECT COALESCE(max(sort_order), 0) + 10 FROM products WHERE category = ${p.category})
+                             END,
+                category = ${p.category},
                 price_cents = ${p.price}, image = ${p.image}, updated_at = now()
             WHERE id = ${id}
             RETURNING id, name, stock, available, active
         `;
+    } else if (acao === 'move') {
+        // Sobe ou desce uma posição DENTRO da categoria, trocando de
+        // lugar com o vizinho do cardápio. Renumera a categoria (10,
+        // 20, 30...) no mesmo comando, então empates antigos somem.
+        const delta = body.direction === 'up' ? -1 : body.direction === 'down' ? 1 : 0;
+        if (!delta) throw new Invalido('Direção inválida.');
+        r = await sql`
+            WITH alvo AS (
+                SELECT category FROM products WHERE id = ${id} AND active
+            ),
+            cat AS (
+                SELECT p.id, row_number() OVER (ORDER BY p.sort_order, p.id)::int AS pos
+                FROM products p, alvo
+                WHERE p.category = alvo.category AND p.active
+            ),
+            eu AS (SELECT pos FROM cat WHERE id = ${id}),
+            vizinho AS (SELECT cat.id FROM cat, eu WHERE cat.pos = eu.pos + ${delta}::int),
+            nova AS (
+                SELECT cat.id,
+                       (CASE WHEN cat.id = ${id} THEN eu.pos + ${delta}::int
+                             WHEN cat.id = (SELECT id FROM vizinho) THEN eu.pos
+                             ELSE cat.pos END) * 10 AS ordem
+                FROM cat, eu
+                WHERE EXISTS (SELECT 1 FROM vizinho)
+            )
+            UPDATE products p
+            SET sort_order = nova.ordem,
+                updated_at = CASE WHEN p.id = ${id} THEN now() ELSE p.updated_at END
+            FROM nova
+            WHERE p.id = nova.id
+            RETURNING p.id, p.name, p.stock, p.available, p.active
+        `;
+        // Já está na ponta (ou fora do cardápio): nada a mover, não é erro.
+        if (r.rows.length === 0) {
+            const existe = await sql`SELECT id, name, stock, available, active FROM products WHERE id = ${id}`;
+            if (existe.rows.length === 0) throw new Invalido('Produto não encontrado.', 404);
+            return respostaDoProduto(existe.rows[0]);
+        }
+        const meu = r.rows.find(function (row) { return Number(row.id) === id; });
+        return respostaDoProduto(meu);
     } else if (acao === 'set_stock') {
         const s = estoque(body.stock);
         r = await sql`
@@ -174,9 +226,7 @@ async function executar(body) {
     }
 
     if (r.rows.length === 0) {
-        const e = new Invalido('Produto não encontrado.');
-        e.status = 404;
-        throw e;
+        throw new Invalido('Produto não encontrado.', 404);
     }
     console.log('Produto', id, acao, JSON.stringify(respostaDoProduto(r.rows[0])));
     return respostaDoProduto(r.rows[0]);

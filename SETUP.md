@@ -344,14 +344,25 @@ site continua normal).
   definir)". Mudar ou desmarcar a data nunca mexe nos pedidos.
 - Filtros: busca, Pix/cartao, consumir/retirar e cancelados; a Cozinha mostra
   o mais antigo primeiro.
+- **Ordem do cardapio**: o site agrupa sempre por categoria (Hamburgueres →
+  Acompanhamentos → Cookies), com titulo por secao. Dentro da categoria, a
+  ordem e a das setas ▲▼ da aba Estoque. Produto novo (ou que muda de
+  categoria) vai para o fim da categoria dele.
+- **Fotos enviadas** (`api/admin-upload-image.js`, `api/product-image.js`,
+  tabela `product_images`): o painel reduz a foto no navegador (max. 1000px,
+  JPEG) e envia. A Vercel nao guarda arquivo enviado, por isso a foto fica no
+  banco (base64) e e servida com cache de 1 ano. So JPEG/PNG/WebP, conferidos
+  pelos bytes; SVG e recusado.
 
 ### Migracoes
 
 Rode no Neon **antes** do deploy:
 [`migrations/004_estoque_observacoes.sql`](migrations/004_estoque_observacoes.sql)
-(sem ela o pedido nao grava — coluna `notes`) e
+(sem ela o pedido nao grava — coluna `notes`),
 [`migrations/005_datas_hamburgada.sql`](migrations/005_datas_hamburgada.sql)
-(sem ela o painel funciona, mas nao deixa marcar data).
+(sem ela o painel funciona, mas nao deixa marcar data) e
+[`migrations/006_fotos_produtos.sql`](migrations/006_fotos_produtos.sql)
+(sem ela o resto funciona, mas o envio de foto da erro).
 
 ### Testes
 
@@ -397,6 +408,9 @@ O banco de teste e **apagado e recriado**; o teste so aceita `localhost`.
 | [`api/_eventos.js`](api/_eventos.js) | Edicoes a partir das datas marcadas no painel |
 | [`api/admin-events.js`](api/admin-events.js) | Marcar, adiar e desmarcar a data da Hamburgada |
 | [`migrations/005_datas_hamburgada.sql`](migrations/005_datas_hamburgada.sql) | Tabela `events` (datas das edicoes) |
+| [`api/admin-upload-image.js`](api/admin-upload-image.js) | Recebe a foto enviada pelo painel |
+| [`api/product-image.js`](api/product-image.js) | Publico: serve a foto enviada (cache longo) |
+| [`migrations/006_fotos_produtos.sql`](migrations/006_fotos_produtos.sql) | Tabela `product_images` |
 | [`api/menu.js`](api/menu.js) | Publico: cardapio do site, sem expor estoque |
 | [`api/menu-status.js`](api/menu-status.js) | Publico: o que esta esgotado (paginas antigas em cache) |
 | [`api/admin-products.js`](api/admin-products.js) | Aba Estoque do painel |

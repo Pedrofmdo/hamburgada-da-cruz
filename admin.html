@@ -560,6 +560,43 @@
         .mini.ok { border-color: var(--green); color: var(--green); }
         .mini.ok:hover:not(:disabled) { background: var(--green); color: #fff; }
 
+        /* Foto e ordem do produto */
+        .produto-thumb {
+            width: 46px;
+            height: 46px;
+            border-radius: 10px;
+            object-fit: cover;
+            border: 1px solid var(--border-subtle);
+            background: var(--bg-elevated);
+            flex-shrink: 0;
+        }
+        .ordem { display: flex; flex-direction: column; gap: 2px; }
+        .seta {
+            width: 28px;
+            height: 22px;
+            border-radius: 6px;
+            border: 1px solid var(--border-subtle);
+            background: transparent;
+            color: var(--gold);
+            font-size: 0.7rem;
+            cursor: pointer;
+        }
+        .seta:hover:not(:disabled) { background: var(--gold); color: var(--bg-deep); }
+        .seta:disabled { opacity: 0.25; cursor: default; }
+
+        .foto-linha { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+        .foto-preview {
+            width: 96px;
+            height: 96px;
+            border-radius: 12px;
+            object-fit: cover;
+            border: 1px solid var(--border-glow);
+            background: var(--bg-elevated);
+        }
+        .foto-controles { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1 1 260px; }
+        .foto-controles select { flex: 1 1 200px; }
+        .foto-status { flex-basis: 100%; font-size: 0.75rem; color: var(--text-muted); }
+
         details.fora-cardapio summary {
             cursor: pointer;
             color: var(--text-muted);
@@ -1135,6 +1172,120 @@
 
             function nomeDaFoto(caminho) { return String(caminho).replace(/^IMGS\//, '').replace(/\.[a-z]+$/i, ''); }
 
+            // ── Foto do produto: escolher uma do site ou enviar uma nova ──
+            var FOTO_PADRAO = {
+                hamburguer: 'IMGS/Hamburguer sendo mostrado.jpg',
+                acompanhamento: 'IMGS/Batata.jpg',
+                cookie: 'IMGS/Chocochip.jpeg'
+            };
+            var FOTO_ENVIADA_RE = /^api\/product-image\?id=\d+$/;
+
+            function htmlCampoFoto(p, c) {
+                var atual = p.image || '';
+                // Foto enviada antes não está na lista do site: entra como opção própria.
+                var extra = FOTO_ENVIADA_RE.test(atual) && c.imagens.indexOf(atual) === -1
+                    ? '<option value="' + esc(atual) + '" selected>Foto enviada</option>' : '';
+                var mostrar = atual || FOTO_PADRAO[p.category || 'hamburguer'];
+                return '<div class="larga"><label>Foto</label><div class="foto-linha">' +
+                    '<img class="foto-preview" src="' + esc(mostrar) + '" alt="Prévia da foto">' +
+                    '<div class="foto-controles">' +
+                    '<select class="field" name="image"><option value="">Padrão da categoria</option>' + extra +
+                    opcoes(c.imagens, atual, nomeDaFoto) + '</select>' +
+                    '<button type="button" class="btn-sec" data-escolher-foto><i class="fas fa-upload"></i> Enviar foto nova</button>' +
+                    '<input type="file" accept="image/*" data-foto hidden>' +
+                    '<span class="foto-status" role="status">JPG, PNG ou foto do celular. Ela é reduzida antes de enviar.</span>' +
+                    '</div></div></div>';
+            }
+
+            // Reduz a foto no navegador (máx. 1000px, JPEG) antes de enviar.
+            // Passar pelo canvas também converte foto de iPhone (HEIC) em JPEG.
+            function comprimirFoto(arquivo) {
+                return new Promise(function (resolve, reject) {
+                    var url = URL.createObjectURL(arquivo);
+                    var img = new Image();
+                    img.onload = function () {
+                        URL.revokeObjectURL(url);
+                        var tentativas = [[1000, 0.82], [800, 0.72], [640, 0.62]];
+                        for (var i = 0; i < tentativas.length; i++) {
+                            var max = tentativas[i][0];
+                            var escala = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+                            var canvas = document.createElement('canvas');
+                            canvas.width = Math.max(1, Math.round(img.naturalWidth * escala));
+                            canvas.height = Math.max(1, Math.round(img.naturalHeight * escala));
+                            var ctx = canvas.getContext('2d');
+                            ctx.fillStyle = '#ffffff'; // PNG transparente não vira fundo preto
+                            ctx.fillRect(0, 0, canvas.width, canvas.height);
+                            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                            var dados = canvas.toDataURL('image/jpeg', tentativas[i][1]);
+                            if (dados.length < 1400000 || i === tentativas.length - 1) return resolve(dados);
+                        }
+                    };
+                    img.onerror = function () {
+                        URL.revokeObjectURL(url);
+                        reject(new Error('Não consegui abrir essa imagem. Tente uma foto JPG ou PNG.'));
+                    };
+                    img.src = url;
+                });
+            }
+
+            function enviarFoto(input) {
+                var form = input.closest('.form-produto');
+                var status = form.querySelector('.foto-status');
+                var select = form.elements.image;
+                var preview = form.querySelector('.foto-preview');
+                var botao = form.querySelector('[data-escolher-foto]');
+                var salvar = form.querySelector('[type="submit"]');
+                var arquivo = input.files && input.files[0];
+                input.value = '';
+                if (!arquivo) return;
+                if (!/^image\//.test(arquivo.type) && !/\.(heic|heif)$/i.test(arquivo.name)) {
+                    status.textContent = 'Escolha um arquivo de imagem.';
+                    return;
+                }
+                botao.disabled = true;
+                salvar.disabled = true;
+                status.textContent = 'Preparando a foto…';
+                comprimirFoto(arquivo)
+                    .then(function (dados) {
+                        status.textContent = 'Enviando…';
+                        preview.src = dados;
+                        return api('/api/admin-upload-image', { body: { data: dados } });
+                    })
+                    .then(function (d) {
+                        var opt = document.createElement('option');
+                        opt.value = d.image;
+                        opt.textContent = 'Foto enviada agora';
+                        select.insertBefore(opt, select.options[1] || null);
+                        select.value = d.image;
+                        preview.src = d.image;
+                        status.textContent = 'Foto enviada. Clique em salvar para usar.';
+                    })
+                    .catch(function (err) {
+                        if (err.message === 'unauthorized') return tratarErro(err);
+                        status.textContent = err.message;
+                        atualizarPrevia(form);
+                    })
+                    .then(function () { botao.disabled = false; salvar.disabled = false; });
+            }
+
+            function atualizarPrevia(form) {
+                var preview = form.querySelector('.foto-preview');
+                if (!preview) return;
+                preview.src = form.elements.image.value || FOTO_PADRAO[form.elements.category.value] || '';
+            }
+
+            document.addEventListener('click', function (e) {
+                var b = e.target.closest ? e.target.closest('[data-escolher-foto]') : null;
+                if (!b) return;
+                b.closest('.form-produto').querySelector('[data-foto]').click();
+            });
+            document.addEventListener('change', function (e) {
+                var form = e.target.closest ? e.target.closest('.form-produto') : null;
+                if (!form) return;
+                if (e.target.matches('[data-foto]')) return enviarFoto(e.target);
+                if (e.target.name === 'image' || e.target.name === 'category') atualizarPrevia(form);
+            });
+
             // Formulário de produto: o mesmo para criar e editar.
             function htmlFormulario(p, titulo) {
                 var c = catalogo || { categorias: ['hamburguer', 'acompanhamento', 'cookie'], imagens: [] };
@@ -1147,8 +1298,7 @@
                     '<div><label>Preço (R$) *</label><input class="field" name="price" inputmode="decimal" placeholder="18,00" value="' +
                     (p.price_cents ? esc((p.price_cents / 100).toFixed(2).replace('.', ',')) : '') + '"></div>' +
                     '<div class="larga"><label>Descrição (aparece no site)</label><textarea class="field" name="description" maxlength="200">' + esc(p.description || '') + '</textarea></div>' +
-                    '<div><label>Foto</label><select class="field" name="image"><option value="">Padrão da categoria</option>' +
-                    opcoes(c.imagens, p.image || '', nomeDaFoto) + '</select></div>' +
+                    htmlCampoFoto(p, c) +
                     (novo ? '<div><label>Estoque inicial</label><input class="field" name="stock" inputmode="numeric" placeholder="vazio = sem controle"></div>' : '') +
                     '</div>' +
                     '<div class="form-acoes"><button type="submit" class="btn-pri">' + (novo ? 'Criar produto' : 'Salvar alterações') + '</button>' +
@@ -1183,8 +1333,16 @@
                 return { classe: '', pill: '<span class="pill on">À venda</span>' };
             }
 
-            function htmlProduto(p) {
+            // primeiro/ultimo: posição dentro da categoria (trava as setas nas pontas).
+            function htmlProduto(p, primeiro, ultimo) {
                 var e = estadoDoProduto(p);
+                var setas = p.active
+                    ? '<span class="ordem" aria-label="Posição no cardápio">' +
+                      '<button type="button" class="seta" data-acao="move" data-valor="up" title="Subir no cardápio" aria-label="Subir ' + esc(p.name) + '"' + (primeiro ? ' disabled' : '') + '><i class="fas fa-chevron-up"></i></button>' +
+                      '<button type="button" class="seta" data-acao="move" data-valor="down" title="Descer no cardápio" aria-label="Descer ' + esc(p.name) + '"' + (ultimo ? ' disabled' : '') + '><i class="fas fa-chevron-down"></i></button>' +
+                      '</span>'
+                    : '';
+                var foto = '<img class="produto-thumb" src="' + esc(p.image || FOTO_PADRAO[p.category] || '') + '" alt="" loading="lazy">';
                 var numero = p.stock == null
                     ? '<span class="estoque-num">Estoque: <b>∞</b> sem controle</span>'
                     : '<span class="estoque-num">Estoque: <b class="' + (p.stock === 0 ? 'zero' : p.stock <= 5 ? 'baixo' : '') + '">' + p.stock + '</b></span>';
@@ -1206,7 +1364,7 @@
                     : '';
 
                 return '<div class="produto ' + e.classe + '" data-produto="' + p.id + '">' +
-                    '<div class="produto-topo">' + e.pill + '<span class="produto-nome">' + esc(p.name) + '</span>' +
+                    '<div class="produto-topo">' + setas + foto + e.pill + '<span class="produto-nome">' + esc(p.name) + '</span>' +
                     '<span class="produto-preco">' + brl(p.price_cents) + '</span></div>' +
                     (p.description ? '<div class="produto-desc">' + esc(p.description) + '</div>' : '') +
                     '<div class="produto-linha">' + numero +
@@ -1230,12 +1388,13 @@
                 d.categorias.forEach(function (cat) {
                     var daCat = ativos.filter(function (p) { return p.category === cat; });
                     if (!daCat.length) return;
-                    html += '<h2 class="categoria-titulo">' + esc(CATEGORIA_NOME[cat] || cat) + '</h2>' + daCat.map(htmlProduto).join('');
+                    html += '<h2 class="categoria-titulo">' + esc(CATEGORIA_NOME[cat] || cat) + '</h2>' +
+                        daCat.map(function (p, i) { return htmlProduto(p, i === 0, i === daCat.length - 1); }).join('');
                 });
                 if (!ativos.length) html = '<div class="empty"><i class="fas fa-box-open"></i>Nenhum produto no cardápio.</div>';
                 if (fora.length) {
                     html += '<details class="fora-cardapio"' + (fora.some(function (p) { return p.id === editando; }) ? ' open' : '') + '>' +
-                        '<summary>Fora do cardápio (' + fora.length + ')</summary>' + fora.map(htmlProduto).join('') + '</details>';
+                        '<summary>Fora do cardápio (' + fora.length + ')</summary>' + fora.map(function (p) { return htmlProduto(p); }).join('') + '</details>';
                 }
                 listaProdutosEl.innerHTML = html;
             }
@@ -1449,6 +1608,9 @@
                     editando = editando === id ? null : id;
                     renderEstoque(catalogo);
                     return;
+                }
+                if (acao === 'move') {
+                    return produtoAcao({ action: 'move', id: id, direction: btn.dataset.valor }, btn);
                 }
                 if (acao === 'set_available') {
                     return produtoAcao({ action: acao, id: id, available: btn.dataset.valor === 'true' }, btn);

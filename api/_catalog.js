@@ -15,8 +15,9 @@ const { PRODUTOS_PADRAO } = require('./_menu');
 
 const CATEGORIAS = ['hamburguer', 'acompanhamento', 'cookie'];
 
-// Fotos que o painel pode escolher. Lista fechada: o campo vira
-// <img src> no site, então nunca aceita um caminho qualquer.
+// Fotos que já vêm com o site. Além delas, só são aceitas as fotos
+// enviadas pelo painel (fotoValida, abaixo). O campo vira <img src>
+// no site, então nunca aceita um caminho qualquer.
 const IMAGENS = [
     'IMGS/Hamburguer sendo mostrado.jpg',
     'IMGS/Batata.jpg',
@@ -77,7 +78,13 @@ async function listarProdutos(opts) {
             SELECT id, name, description, category, price_cents, image,
                    available, stock, active, sort_order, updated_at
             FROM products
-            ORDER BY sort_order, id
+            ORDER BY CASE category
+                         WHEN 'hamburguer' THEN 1
+                         WHEN 'acompanhamento' THEN 2
+                         WHEN 'cookie' THEN 3
+                         ELSE 9
+                     END,
+                     sort_order, id
         `;
         linhas = r.rows.map(deLinha);
     } catch (err) {
@@ -99,4 +106,21 @@ async function mapaDeProdutos() {
     return mapa;
 }
 
-module.exports = { CATEGORIAS, IMAGENS, IMAGEM_PADRAO, listarProdutos, mapaDeProdutos, aVenda };
+// Foto enviada pelo painel (migração 006).
+const FOTO_ENVIADA_RE = /^api\/product-image\?id=([1-9]\d{0,9})$/;
+
+// A foto é aceitável? Lista fechada, ou uma foto enviada que existe.
+async function fotoValida(caminho) {
+    if (IMAGENS.indexOf(caminho) !== -1) return true;
+    const m = FOTO_ENVIADA_RE.exec(String(caminho || ''));
+    if (!m) return false;
+    try {
+        const r = await sql`SELECT 1 FROM product_images WHERE id = ${Number(m[1])}`;
+        return r.rows.length === 1;
+    } catch (err) {
+        if (err && err.code === '42P01') return false;
+        throw err;
+    }
+}
+
+module.exports = { CATEGORIAS, IMAGENS, IMAGEM_PADRAO, listarProdutos, mapaDeProdutos, aVenda, fotoValida };

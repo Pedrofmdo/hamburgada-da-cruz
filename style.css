@@ -3180,3 +3180,131 @@ a {
     background: linear-gradient(90deg, var(--border-glow, rgba(212, 175, 55, 0.35)), transparent);
 }
 .menu-cat-title i { font-size: 1.05rem; }
+
+/* ===== Descrição completa do produto ===== */
+.bento-item .bento-more {
+    display: inline-block;
+    margin: -6px 0 12px;
+    padding: 2px 0;
+    background: none;
+    border: none;
+    color: var(--gold);
+    font-family: var(--font-body);
+    font-size: 0.82rem;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    position: relative;
+    z-index: 5;
+}
+.bento-item .bento-more[hidden] { display: none; }
+.bento-item .bento-more:hover { color: var(--gold-light); }
+
+.produto-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(5, 8, 20, 0.78);
+    backdrop-filter: blur(4px);
+}
+.produto-modal[hidden] { display: none; }
+
+.produto-modal-card {
+    position: relative;
+    width: min(100%, 460px);
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-glow);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+    animation: produtoEntrar 0.2s ease-out;
+}
+@keyframes produtoEntrar {
+    from { opacity: 0; transform: translateY(16px); }
+    to { opacity: 1; transform: none; }
+}
+
+.produto-modal-img {
+    display: block;
+    width: 100%;
+    height: 240px;
+    object-fit: cover;
+}
+.produto-modal-img.esgotado { filter: grayscale(0.85) brightness(0.55); }
+
+.produto-modal-corpo { padding: 22px 24px 24px; }
+.produto-modal-corpo .bento-tag {
+    display: inline-block;
+    color: var(--gold);
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 8px;
+}
+.produto-modal-corpo h3 {
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+    line-height: 1.25;
+    color: var(--text-primary);
+    margin-bottom: 10px;
+}
+.produto-modal-desc {
+    color: var(--text-secondary);
+    font-size: 0.95rem;
+    line-height: 1.65;
+    margin-bottom: 20px;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+.produto-modal-corpo .bento-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+.produto-modal-corpo .bento-price {
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: var(--gold);
+}
+.produto-modal-corpo .bento-add-btn[disabled] {
+    opacity: 0.45;
+    cursor: not-allowed;
+    filter: grayscale(1);
+}
+
+.produto-modal-fechar {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 2;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 1px solid var(--border-glow);
+    background: rgba(11, 11, 12, 0.75);
+    color: var(--text-primary);
+    font-size: 1rem;
+    cursor: pointer;
+}
+.produto-modal-fechar:hover { color: var(--gold); }
+
+body.produto-aberto { overflow: hidden; }
+
+@media (max-width: 480px) {
+    .produto-modal { align-items: flex-end; padding: 0; }
+    .produto-modal-card {
+        width: 100%;
+        max-height: 90dvh;
+        border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    }
+    .produto-modal-img { height: 200px; }
+}

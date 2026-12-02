@@ -411,6 +411,7 @@ function populateMenu() {
             + '<span class="bento-tag">' + escHtml(item.category) + '</span>'
             + '<h3>' + escHtml(item.name) + '</h3>'
             + '<p class="bento-desc">' + escHtml(item.description) + '</p>'
+            + '<button type="button" class="bento-more" data-detalhe="' + item.id + '" hidden>Ver descrição completa</button>'
             + '<div class="bento-actions">'
             + '<span class="bento-price">' + escHtml(item.price) + '</span>'
             + '<button type="button" class="bento-add-btn" data-add="' + item.id + '" aria-label="Adicionar ' + escHtml(item.name) + ' ao carrinho"' + (acabou ? ' disabled' : '') + '>'
@@ -463,6 +464,106 @@ function aplicarFiltro(filter, animar) {
             item.style.display = 'none';
         }
     });
+    marcarDescricoesLongas();
+}
+
+// ===== Descrição completa do produto =====
+// O card corta a descrição em 2 linhas. Quando o texto não cabe,
+// aparece "Ver descrição completa", que abre o produto inteiro.
+function marcarDescricoesLongas() {
+    document.querySelectorAll('.bento-item').forEach(function(card) {
+        var desc = card.querySelector('.bento-desc');
+        var mais = card.querySelector('.bento-more');
+        if (!desc || !mais) return;
+        // Card escondido pelo filtro mede 0: só decide quando está na tela.
+        if (card.style.display === 'none') return;
+        mais.hidden = !(desc.scrollHeight > desc.clientHeight + 1);
+    });
+}
+
+var detalheAberto = null;
+
+function abrirDetalhe(id, origem) {
+    var item = null;
+    for (var i = 0; i < menuItemsData.length; i++) {
+        if (menuItemsData[i].id === id) { item = menuItemsData[i]; break; }
+    }
+    if (!item) return;
+    var acabou = window.itensEsgotados && window.itensEsgotados.indexOf(item.id) !== -1;
+
+    var modal = document.getElementById('produtoModal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'produtoModal';
+        modal.className = 'produto-modal';
+        modal.hidden = true;
+        document.body.appendChild(modal);
+        modal.addEventListener('click', function(e) {
+            if (e.target === modal || (e.target.closest && e.target.closest('[data-fechar-detalhe]'))) fecharDetalhe();
+        });
+    }
+
+    modal.innerHTML = '<div class="produto-modal-card" role="dialog" aria-modal="true" aria-labelledby="produtoModalTitulo">'
+        + '<button type="button" class="produto-modal-fechar" data-fechar-detalhe aria-label="Fechar"><i class="fas fa-times"></i></button>'
+        + '<img src="' + escHtml(item.image) + '" alt="' + escHtml(item.name) + '" class="produto-modal-img' + (acabou ? ' esgotado' : '') + '">'
+        + '<div class="produto-modal-corpo">'
+        + '<span class="bento-tag">' + escHtml(item.category) + '</span>'
+        + '<h3 id="produtoModalTitulo">' + escHtml(item.name) + '</h3>'
+        + '<p class="produto-modal-desc">' + escHtml(item.description) + '</p>'
+        + '<div class="bento-actions">'
+        + '<span class="bento-price">' + escHtml(item.price) + '</span>'
+        + '<button type="button" class="bento-add-btn" data-add="' + item.id + '" data-fechar-detalhe' + (acabou ? ' disabled' : '') + '>'
+        + '<i class="fas fa-plus"></i><span>' + (acabou ? 'Esgotado' : 'Adicionar') + '</span>'
+        + '</button>'
+        + '</div>'
+        + '</div>'
+        + '</div>';
+
+    detalheAberto = origem || null;
+    modal.hidden = false;
+    document.body.classList.add('produto-aberto');
+    var fechar = modal.querySelector('.produto-modal-fechar');
+    if (fechar) fechar.focus();
+}
+
+function fecharDetalhe() {
+    var modal = document.getElementById('produtoModal');
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    document.body.classList.remove('produto-aberto');
+    if (detalheAberto && detalheAberto.focus) detalheAberto.focus();
+    detalheAberto = null;
+}
+
+document.addEventListener('click', function(e) {
+    if (!e.target.closest) return;
+    // O botão Adicionar do card continua só adicionando.
+    if (e.target.closest('[data-add]')) return;
+    var mais = e.target.closest('[data-detalhe]');
+    if (mais) {
+        abrirDetalhe(parseInt(mais.getAttribute('data-detalhe'), 10), mais);
+        return;
+    }
+    // Tocar no card também abre o produto inteiro.
+    var card = e.target.closest('#menuGrid .bento-item');
+    if (card) {
+        var btn = card.querySelector('[data-detalhe]');
+        if (btn) abrirDetalhe(parseInt(btn.getAttribute('data-detalhe'), 10), btn);
+    }
+});
+
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') fecharDetalhe();
+});
+
+var timerDescricoes = null;
+window.addEventListener('resize', function() {
+    clearTimeout(timerDescricoes);
+    timerDescricoes = setTimeout(marcarDescricoesLongas, 150);
+});
+// As fontes da web mudam a altura do texto quando terminam de carregar.
+if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(marcarDescricoesLongas);
 }
 
 // ===== Cardápio do banco =====
